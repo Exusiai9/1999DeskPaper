@@ -52,22 +52,9 @@ def bundled_variant(stem, assets):
 
 
 def variant_present(stem, assets):
-    """A variant is usable only when its model file ships inside assets."""
-    if not stem:
-        return False
-    for suffix, directory in ((".model3.json", "cubism"), (".skel", "spine"),
-                              (".model3.json", "models")):
-        if (assets / "l2d" / directory / stem / (stem + suffix)).is_file():
-            return True
-    return False
-
-
-def library_complete(record, assets):
-    """True when every recorded variant model is present on disk."""
-    if not record:
-        return False
-    stems = record.get("resource_stems") or [stem for _, stem in record.get("variants", ())]
-    return bool(stems) and all(variant_present(stem, assets) for stem in stems)
+    return bool(isinstance(stem, str) and stem.isdigit() and (
+        bundled_variant(stem, assets) or uttu.cached_variant(stem, assets)
+    ))
 
 
 def install_character(slug, cache, assets, report):

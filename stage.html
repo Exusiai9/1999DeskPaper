@@ -68,6 +68,7 @@ function frameModel() {
         positionBubble();
         return;
     }
+    renderer.renderer.resolution = window.devicePixelRatio || 1;
     renderer.renderer.resize(character.clientWidth, character.clientHeight);
     const { width, height } = renderer.screen;
     const bounds = current.getLocalBounds();
@@ -82,6 +83,15 @@ function frameModel() {
     positionBubble();
 }
 window.addEventListener('resize', frameModel);
+
+function watchPixelRatio() {
+    const resolution = window.devicePixelRatio || 1;
+    window.matchMedia(`(resolution: ${resolution}dppx)`).addEventListener('change', () => {
+        watchPixelRatio();
+        frameModel();
+    }, { once: true });
+}
+watchPixelRatio();
 
 const desktopVoice = { active: false, target: 0, level: 0 };
 
@@ -267,7 +277,9 @@ function playSpine(url) {
                     const mouth = instance.skeleton.bones.find(
                         bone => bone.data.name === aliases[modelId] || /^(?:mouth|jaw|bq_zb)$/i.test(bone.data.name)
                     );
-                    resolve({ layer, player: instance, viewport, portrait, idle, mouth });
+                    const talk = modelId === '527801' && instance.skeleton.data.findAnimation('t_idle');
+                    const closedMouth = talk && instance.skeleton.data.findAnimation('t_bizui');
+                    resolve({ layer, player: instance, viewport, portrait, idle, mouth, talk, closedMouth });
                 },
                 error(_instance, message) { reject(new Error(message)); }
             });
@@ -410,11 +422,15 @@ function positionBubble() {
     bubble.style.setProperty('--speech-tail-x', `${Math.min(bubbleWidth - 12, Math.max(12, x - left))}px`);
 }
 
+async function readySpeechAudio() {
+    audioContext ||= new AudioContext();
+    if (audioContext.state !== 'running') await audioContext.resume();
+}
+
 async function prepareSpeech(line) {
     if (!line) return null;
     try {
-        audioContext ||= new AudioContext();
-        if (audioContext.state !== 'running') await audioContext.resume();
+        await readySpeechAudio();
         const bytes = await new Promise((resolve, reject) => {
             const request = new XMLHttpRequest();
             request.open('GET', line.url);
@@ -620,12 +636,22 @@ function voiceLevel() {
 }
 
 function animateSpineMouth(player) {
-    if (spineScene?.player !== player || !spineScene.mouth) return;
+    if (spineScene?.player !== player) return;
     const speaking = speech?.spine === spineScene;
-    if (!speaking && !desktopVoice.active) return;
+    const followingAudio = speaking || desktopVoice.active;
+    if (!followingAudio && !spineScene.mouthFollowingAudio) return;
+    spineScene.mouthFollowingAudio = followingAudio && Boolean(spineScene.closedMouth);
+    const level = speaking ? voiceLevel() : followingAudio ? desktopVoiceLevel() : 0;
+    if (spineScene.talk && spineScene.closedMouth) {
+        const motion = level > 0.04 ? spineScene.talk : spineScene.closedMouth;
+        const time = motion.duration ? performance.now() / 1000 % motion.duration : 0;
+        motion.apply(player.skeleton, time, time, false, null, 1,
+            spine.MixBlend.replace, spine.MixDirection.mixIn);
+        return;
+    }
     const mouth = spineScene.mouth;
+    if (!mouth) return;
     const original = mouth.scaleY;
-    const level = speaking ? voiceLevel() : desktopVoiceLevel();
     mouth.scaleY = original * (0.8 + 1.1 * level);
     player.skeleton.updateWorldTransform(spine.Physics.pose);
     mouth.scaleY = original;
@@ -646,8 +672,8 @@ window.clickCharacter = function (x, y) {
     return { token, spine: Boolean(spineScene) };
 };
 
-async function cubismAction(model, url, request) {
-    if (!url) return false;
+async function prepareCubismAction(model, url) {
+    if (!url) return null;
     const manager = model.internalModel.motionManager;
     const group = 'DeskInteraction:' + url;
     if (!manager.definitions[group]) {
@@ -655,27 +681,30 @@ async function cubismAction(model, url, request) {
         manager.motionGroups[group] = [];
     }
     const clip = await manager.loadMotion(group, 0);
-    if (pendingAction !== request) return false;
     if (!clip) {
         delete manager.definitions[group];
         delete manager.motionGroups[group];
         return false;
     }
     clip.setIsLoop(false);
-    return model.motion(group, 0, PIXI.live2d.MotionPriority.FORCE);
+    return group;
 }
 
 window.playCharacterAction = async function (token, url, line) {
     if (pendingAction?.token !== token) return;
     const request = pendingAction;
     try {
-        const prepared = await prepareSpeech(line);
+        const motion = request.spine ? null : prepareCubismAction(request.model, url).catch(error => {
+            console.warn('L2D interaction', error);
+            return null;
+        });
+        const [prepared, group] = await Promise.all([prepareSpeech(line), motion]);
         if (pendingAction !== request) return;
         if (request.spine) {
             spineAction(request.spine);
         } else {
             try {
-                const played = await cubismAction(request.model, url, request);
+                const played = group && await request.model.motion(group, 0, PIXI.live2d.MotionPriority.FORCE);
                 if (!played && !prepared && pendingAction === request) {
                     showActionNotice('暂时无法加载此造型的互动动作。');
                 }
@@ -707,6 +736,9 @@ window.setScene = async function (scene) {
         return;
     }
     desired = scene.model;
+    if (desired && !audioContext) {
+        readySpeechAudio().catch(error => console.warn('Speech audio warm-up', error));
+    }
     activeModelUrl = undefined;
     pendingAction = undefined;
     endSpeech();
@@ -745,7 +777,12 @@ window.setScene = async function (scene) {
         }
         if (!window.PIXI?.live2d?.Live2DModel || !window.Live2DCubismCore) throw new Error("Missing Cubism runtime");
         if (!renderer) {
-            renderer = new PIXI.Application({ backgroundAlpha: 0, antialias: true });
+            renderer = new PIXI.Application({
+                backgroundAlpha: 0,
+                antialias: true,
+                resolution: window.devicePixelRatio || 1,
+                autoDensity: true
+            });
             character.append(renderer.view);
         }
         model = await PIXI.live2d.Live2DModel.from(scene.model, {

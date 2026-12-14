@@ -481,13 +481,9 @@ class ResourceLibrary(PanelDialog):
             if self.busy:
                 return
             record = self.desk.state.get("characters", {}).get(key)
-            retry = group and record and record.get("bundle", {}).get("complete") is False
-            # A character can be selected directly only when its model files are
-            # still on disk; otherwise the click must fill in whatever is missing.
-            present = False
-            if record:
-                present = character_assets.library_complete(record, self.desk.character_assets)
-            if present and not retry:
+            if record and character_assets.variant_present(
+                record.get("default"), self.desk.character_assets
+            ):
                 self.desk.use_character(key)
                 self.accept()
                 return
@@ -530,7 +526,7 @@ class ResourceLibrary(PanelDialog):
                 count = len(pack["unavailable"]) + pack["missing_files"]
                 notes.append(f"来源站缺少 {count} 项")
             if not pack["complete"]:
-                notes.append("可在 UTTU 人物列表重新点击这张卡片继续下载")
+                notes.append("可在本地资源中右键「检查完整性」补齐")
             self.status.setText(" · ".join(notes))
             if pack["complete"] and not pack["unavailable"] and not pack["missing_files"]:
                 self.accept()

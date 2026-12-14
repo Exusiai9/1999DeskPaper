@@ -930,7 +930,7 @@ class Desk(QWidget):
     def use_character(self, slug):
         self.state["character"] = slug
         if slug == "marsha":
-            selected = "默认"
+            selected = self.state.get("characters", {}).get(slug, {}).get("default", "默认")
         elif slug:
             selected = self.state["characters"][slug]["default"]
         else:
@@ -1011,7 +1011,7 @@ class Desk(QWidget):
         submit(lambda: uttu.download(url, cached), ready)
 
     def apply_variant(self, character, ident, button):
-        if character == "marsha" and ident in MODELS:
+        if (character == "marsha" and ident in MODELS) or character_assets.variant_present(ident, CHARACTERS):
             self.select_model(ident)
             return
         request = self.variant_request = object()
