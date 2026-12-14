@@ -717,9 +717,10 @@ class Desk(QWidget):
         scene = {
             "wallpaper": QUrl.fromLocalFile(str(background)).toString() if background.is_file() else "",
             "bottomInset": bottom_inset,
+            "characterHidden": bool(self.state.get("character_hidden")),
         }
         stem = self.current_stem()
-        if stem:
+        if stem and not scene["characterHidden"]:
             if self.framing_preview and self.framing_preview[0] == stem:
                 scene["framing"] = self.framing_preview[1]
             else:
@@ -784,7 +785,8 @@ class Desk(QWidget):
                     pass
             try:
                 line = voice.choose_voice(
-                    slug, stem, CHARACTERS, CHARACTERS, self.last_voices.get(stem), allow_download=False
+                    slug, stem, CHARACTERS, CHARACTERS, self.last_voices.get(stem), allow_download=False,
+                    language=self.state.get("characters", {}).get(slug, {}).get("voice_language", "en"),
                 )
             except (OSError, ValueError):
                 pass
@@ -927,7 +929,8 @@ class Desk(QWidget):
     def choose_character(self):
         ResourceLibrary(self, people=True).exec()
 
-    def use_character(self, slug):
+    def use_character(self, slug, *, show=True):
+        self.state["character_hidden"] = not show
         self.state["character"] = slug
         if slug == "marsha":
             selected = self.state.get("characters", {}).get(slug, {}).get("default", "默认")

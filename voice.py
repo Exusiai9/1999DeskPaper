@@ -13,6 +13,8 @@ from urllib.parse import quote
 
 import uttu
 
+VOICE_LANGUAGES = {"en": "英语", "zh": "中文", "jp": "日语", "kr": "韩语"}
+
 pack_locks = {}
 pack_gate = Lock()
 
@@ -100,15 +102,22 @@ def load_index(folder, filename="index.json"):
             if (folder / row["file"]).is_file()]
 
 
-def voice_pack(slug, cache, assets):
+def voice_folder(root, slug, language):
+    base = root / "voices" / slug
+    return base if language == "en" else base / language
+
+
+def voice_pack(slug, cache, assets, *, language="en"):
+    if language not in VOICE_LANGUAGES:
+        raise ValueError("不支持此语音语言")
     if not slug or not re.fullmatch(r"[\w.-]+", slug) or slug in (".", ".."):
         return []
-    bundled = load_bundled(slug, assets)
+    bundled = load_index(voice_folder(assets, slug, language)) if assets != cache else []
     if bundled:
         return bundled
-    folder = cache / "voices" / slug
+    folder = voice_folder(cache, slug, language)
     with pack_gate:
-        lock = pack_locks.setdefault(slug, Lock())
+        lock = pack_locks.setdefault((slug, language), Lock())
     with lock:
         installed = load_index(folder)
         index_path = folder / "index.json"
@@ -124,7 +133,7 @@ def voice_pack(slug, cache, assets):
             relative, (text, stem) = item
             name = sha256(relative.encode()).hexdigest()[:24] + ".ogg"
             try:
-                path = uttu.download(f"https://voice.merui.net/en/{quote(relative)}.ogg", folder / name)
+                path = uttu.download(f"https://voice.merui.net/{language}/{quote(relative)}.ogg", folder / name)
                 with path.open("rb") as file:
                     valid = file.read(4) == b"OggS"
                 if not valid:
@@ -149,15 +158,19 @@ def voice_pack(slug, cache, assets):
         return [(folder / row["file"], row["text"], row["stem"]) for row in index]
 
 
-def choose_voice(slug, stem, cache, assets, previous=None, *, allow_download=True):
-    existing = load_bundled(slug, assets)
+def choose_voice(slug, stem, cache, assets, previous=None, *, allow_download=True, language="en"):
+    if language not in VOICE_LANGUAGES:
+        language = "en"
+    existing = load_index(voice_folder(assets, slug, language))
     if not existing:
-        folder = cache / "voices" / slug
+        folder = voice_folder(cache, slug, language)
         existing = load_index(folder)
         if not existing:
             existing = load_index(folder, "partial.json")
         if not existing and allow_download:
-            existing = voice_pack(slug, cache, assets)
+            existing = voice_pack(slug, cache, assets, language=language)
+    if not existing and language != "en":
+        return choose_voice(slug, stem, cache, assets, previous, allow_download=False)
     matching = [row for row in existing if row[2] == stem]
     generic = [row for row in existing if not row[2]]
     candidates = matching or generic or existing

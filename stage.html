@@ -753,7 +753,7 @@ window.setScene = async function (scene) {
         current?.destroy();
         current = undefined;
         notice.textContent = "暂无角色模型。请在「人物 → UTTU 人物」中下载角色。";
-        notice.hidden = false;
+        notice.hidden = Boolean(scene.characterHidden);
         return;
     }
 

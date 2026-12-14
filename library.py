@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 
 import uttu
 import character_assets
+import voice
 
 
 class ResourceGroupDelegate(QStyledItemDelegate):
@@ -118,16 +119,16 @@ class ResourceCard(QToolButton):
     def __init__(self, key):
         super().__init__()
         self.key = key
-        self.downloading = False
+        self.overlay_text = ""
 
-    def set_downloading(self, active):
-        if self.downloading != active:
-            self.downloading = active
-            self.setAccessibleDescription("下载中…" if active else "")
+    def set_overlay(self, text):
+        if self.overlay_text != text:
+            self.overlay_text = text
+            self.setAccessibleDescription(text)
             self.update()
 
     def paintEvent(self, event):
-        if not self.downloading:
+        if not self.overlay_text:
             super().paintEvent(event)
             return
 
@@ -148,7 +149,7 @@ class ResourceCard(QToolButton):
             overlay.fillRect(rect, QColor(12, 10, 9, 190))
             overlay.setFont(self.font())
             overlay.setPen(QColor("#fff2df"))
-            overlay.drawText(rect, Qt.AlignmentFlag.AlignCenter, "下载中…")
+            overlay.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.overlay_text)
 
         option.icon = QIcon(thumbnail)
         painter = QStylePainter(self)
@@ -169,6 +170,7 @@ class ResourceLibrary(PanelDialog):
         self.generation = 0
         self.busy = False
         self.downloading_key = None
+        self.card_overlay = ""
         self.bundle_progress.connect(self.show_bundle_progress, Qt.ConnectionType.QueuedConnection)
         self.wallpaper_progress.connect(self.show_wallpaper_progress, Qt.ConnectionType.QueuedConnection)
         self.resize(780, 590)
@@ -202,9 +204,10 @@ class ResourceLibrary(PanelDialog):
             add.clicked.connect(self.import_local)
             controls.addWidget(add)
         else:
-            hide = QPushButton("隐藏人物")
-            hide.clicked.connect(self.hide_character)
-            controls.addWidget(hide)
+            self.visibility = QPushButton()
+            self.visibility.clicked.connect(self.toggle_character_visibility)
+            self.update_visibility_button()
+            controls.addWidget(self.visibility)
         layout.addLayout(controls)
         self.status = QLabel()
         self.status.setObjectName("panelStatus")
@@ -231,11 +234,11 @@ class ResourceLibrary(PanelDialog):
         self.catalog = None
         self.render()
 
-    def run_task(self, operation, finish, message, *, card_key=None):
+    def run_task(self, operation, finish, message, *, card_key=None, overlay="下载中…", finish_when_hidden=False):
         if self.busy:
             return
         self.busy = True
-        self.set_downloading_card(card_key)
+        self.set_downloading_card(card_key, overlay)
         self.status.setText(message)
         self.online.setEnabled(False)
         if not self.people:
@@ -244,7 +247,7 @@ class ResourceLibrary(PanelDialog):
         def complete(result, error):
             self.busy = False
             self.set_downloading_card(None)
-            if not self.isVisible():
+            if not self.isVisible() and not finish_when_hidden:
                 return
             self.online.setEnabled(True)
             if not self.people:
@@ -257,11 +260,12 @@ class ResourceLibrary(PanelDialog):
 
         submit(operation, complete)
 
-    def set_downloading_card(self, key):
+    def set_downloading_card(self, key, overlay="下载中…"):
         self.downloading_key = key
+        self.card_overlay = overlay if key is not None else ""
         for index in range(self.grid.count()):
             card = self.grid.itemAt(index).widget()
-            card.set_downloading(card.key == key)
+            card.set_overlay(self.card_overlay if card.key == key else "")
 
     def show_wallpaper_progress(self, key):
         if self.busy:
@@ -323,7 +327,7 @@ class ResourceLibrary(PanelDialog):
         for index, item in enumerate(items[start:start + self.PAGE_SIZE]):
             title, key, thumb = item
             card = ResourceCard(key)
-            card.set_downloading(key == self.downloading_key)
+            card.set_overlay(self.card_overlay if key == self.downloading_key else "")
             card.setObjectName("resourceCard")
             card.setText(title)
             card.setToolTip(f"{title} · 下载并使用" if group else title)
@@ -374,6 +378,7 @@ class ResourceLibrary(PanelDialog):
         def verified(result):
             result.setdefault("title", record.get("title") or title)
             result.setdefault("thumb", record.get("thumb") or thumb)
+            result["voice_language"] = record.get("voice_language", "en")
             self.desk.state.setdefault("characters", {})[slug] = result
             if current and self.desk.state.get("character") == slug:
                 self.desk.save_scene()
@@ -403,8 +408,21 @@ class ResourceLibrary(PanelDialog):
 
     def character_menu(self, card, title, slug, position):
         menu = QMenu(self)
+        menu.setStyleSheet("""
+            QMenu::item { padding: 4px 32px 4px 20px; }
+            QMenu::right-arrow { right: 9px; }
+        """)
         verify = menu.addAction("检查完整性")
         verify.setEnabled(not self.busy)
+        languages = menu.addMenu("切换语音语言")
+        languages.setEnabled(not self.busy)
+        selected = self.desk.state.get("characters", {}).get(slug, {}).get("voice_language", "en")
+        actions = {}
+        for code, label in voice.VOICE_LANGUAGES.items():
+            action = languages.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(code == selected)
+            actions[action] = code
         # Hide the delete item when this is the last remaining character in the list.
         characters = self.desk.state.get("characters", {})
         count = len(characters)
@@ -414,6 +432,9 @@ class ResourceLibrary(PanelDialog):
             remove = menu.addAction("删除角色")
             remove.setEnabled(not self.busy)
         chosen = menu.exec(card.mapToGlobal(position))
+        if chosen in actions:
+            self.select_voice_language(slug, actions[chosen])
+            return
         if chosen == verify:
             self.verify_character(title, slug)
             return
@@ -441,25 +462,45 @@ class ResourceLibrary(PanelDialog):
             if other != slug:
                 shared.update(owned_stems(entry))
 
-        try:
+        def remove_files():
             character_assets.remove_character_assets(slug, stems - shared, desk.character_assets)
-        except (OSError, ValueError) as error:
-            self.status.setText(f"删除失败 · {error}")
-            return
-        if record.get("thumb"):
-            thumbnail = desk.store / "previews" / f'{sha256(record["thumb"].encode()).hexdigest()}.webp'
-            try:
-                thumbnail.unlink(missing_ok=True)
-            except OSError:
-                pass
-        del records[slug]
-        desk.warmed_stems.difference_update(stems - shared)
-        if desk.state.get("character") == slug:
-            desk.use_character(next(iter(records), None))
-        else:
-            desk.save_scene()
-        self.render()
-        self.status.setText(f"已删除「{title}」")
+            if record.get("thumb"):
+                thumbnail = desk.store / "previews" / f'{sha256(record["thumb"].encode()).hexdigest()}.webp'
+                try:
+                    thumbnail.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        def removed(_result):
+            del records[slug]
+            desk.warmed_stems.difference_update(stems - shared)
+            if desk.state.get("character") == slug:
+                desk.use_character(next(iter(records), None), show=not desk.state.get("character_hidden"))
+            else:
+                desk.save_scene()
+            self.update_visibility_button()
+            self.render()
+            self.status.setText(f"已删除「{title}」")
+
+        self.run_task(remove_files, removed, "正在删除角色…", card_key=slug,
+                      overlay="删除中…", finish_when_hidden=True)
+
+    def select_voice_language(self, slug, language):
+        assets = self.desk.character_assets
+        label = voice.VOICE_LANGUAGES[language]
+
+        def download():
+            clips = voice.voice_pack(slug, assets, assets, language=language)
+            if not clips:
+                raise ValueError(f"未能取得{label}语音，已保留当前语言")
+            return len(clips)
+
+        def applied(count):
+            self.desk.state["characters"][slug]["voice_language"] = language
+            self.desk.save_scene()
+            self.status.setText(f"已切换为{label}语音 · {count} 条")
+
+        self.run_task(download, applied, f"正在准备{label}语音…", card_key=slug)
 
     def thumbnail(self, card, url):
         generation = self.generation
@@ -509,7 +550,8 @@ class ResourceLibrary(PanelDialog):
             )
 
         def installed(record):
-            record.update(title=title, thumb=thumb)
+            previous = self.desk.state.get("characters", {}).get(slug, {})
+            record.update(title=title, thumb=thumb, voice_language=previous.get("voice_language", "en"))
             self.desk.state.setdefault("characters", {})[slug] = record
             if selected and slug != "marsha":
                 self.desk.save_scene()
@@ -567,6 +609,19 @@ class ResourceLibrary(PanelDialog):
             self.group.setCurrentIndex(0)
             self.change_group()
 
-    def hide_character(self):
-        self.desk.use_character(None)
-        self.accept()
+    def update_visibility_button(self):
+        state = self.desk.state
+        shown = bool(self.desk.current_stem()) and not state.get("character_hidden")
+        self.visibility.setText("隐藏人物" if shown else "显示人物")
+        self.visibility.setEnabled(shown or bool(state.get("characters")))
+
+    def toggle_character_visibility(self):
+        if self.busy:
+            return
+        state = self.desk.state
+        if self.desk.current_stem():
+            state["character_hidden"] = not state.get("character_hidden", False)
+            self.desk.save_scene()
+        else:
+            self.desk.use_character(next(iter(state.get("characters", {})), None))
+        self.update_visibility_button()
