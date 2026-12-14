@@ -1,3 +1,8 @@
+1999DeskPaper
+GitHub: https://github.com/Mizukii2000/1999DeskPaper
+
+原项目许可与版权声明
+
 重返未来 1999 - 桌面宠物 (Reverse: 1999 Desktop Pet)
 Copyright (c) 2023-2024 Micropuppy
 GitHub: github.com/MicropuppyGoForward
@@ -29,7 +34,7 @@ GitHub: github.com/MicropuppyGoForward
 
 风险自担：本软件使用了网页自动化抓包技术获取公开数据。开发者不对因使用本软件导致的任何账号封禁、数据丢失、计算机损坏或其他法律纠纷承担任何责任。
 
-不提供担保：本软件按“原样”提供，不提供任何形式的明示或暗示的保证。开发者不对软件的无中断运行或错误纠正作出承诺。
+不提供担保：本软件按“原样”提供，不附带任何明示或暗示的保证。开发者不对软件的无中断运行或错误纠正作出承诺。
 
 🙏 第三方开源库致谢 (Third-Party Acknowledgements)
 This project would not be possible without the following open-source software:
