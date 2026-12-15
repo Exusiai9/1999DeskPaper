@@ -6,9 +6,12 @@
 html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#201b16; }
 #wallpaper,#character { position:absolute; inset:0; width:100%; height:100%; }
 #wallpaper { object-fit:cover; }
+#wallpaper-error { position:absolute; top:16px; left:50%; transform:translateX(-50%);
+                   z-index:2; font:14px sans-serif; background:#221f1b; color:#f0e2cb; padding:9px 14px; }
 #character { pointer-events:none; }
 .spine-layer { position:absolute; inset:0; }
-#notice { position:absolute; bottom:24px; left:50%; transform:translateX(-50%);
+#notice { position:absolute; z-index:1; bottom:max(48px, calc(24px + var(--taskbar-inset, 0px)));
+          left:50%; transform:translateX(-50%);
           font:14px sans-serif; background:#221f1b; color:#f0e2cb; padding:9px 14px; }
 #speech-bubble {
     position:absolute; z-index:1; max-width:min(390px,47vw);
@@ -31,10 +34,100 @@ html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#201b
     top:auto; bottom:-7px; border-top:7px solid #101010; border-bottom:0;
 }
 </style>
+<script>
+if (location.search === '?overlay=1') {
+    document.documentElement.style.background = 'transparent';
+    document.write('<style>body { background: transparent; }</style>');
+}
+</script>
+<img id="system-background" hidden alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">
 <img id="wallpaper" alt="">
 <div id="character" aria-hidden="true"></div>
+<div id="wallpaper-error" role="status" hidden>壁纸无法显示，请在「壁纸」中重新选择。</div>
 <div id="notice" role="status" hidden></div>
 <div id="speech-bubble" role="status" hidden></div>
+<script>
+const diag = {errors:[], scripts:{}, phase:'等待场景'};
+function safeText(s) {
+    return String(s).replace(/file:\/\/\/[^\n]*\//gi,'…/').slice(0,350);
+}
+function reportFailure(s) {
+    diag.errors.push(safeText(s));
+    if (diag.errors.length>8) diag.errors.shift();
+}
+for(const type of ['load','error']) document.addEventListener(type,e=>{
+    if(e.target?.tagName==='SCRIPT' && e.target.src) {
+        diag.scripts[e.target.getAttribute('src')]=type==='load'?'已读取':'加载失败';
+    } else if(type==='error' && e.message) {
+        reportFailure([e.filename?.split('/').pop(),e.lineno,e.colno,e.message].join(':'));
+    }
+},true);
+addEventListener('error',e=>{if(e.message) reportFailure([e.filename?.split('/').pop(),e.lineno,e.colno,e.message].join(':'));});
+addEventListener('unhandledrejection',e=>reportFailure(e.reason?.stack||e.reason));
+function testGL(name) {
+    try {
+        const gl=document.createElement('canvas').getContext(name);
+        if(!gl) return name+'：创建失败';
+        const info=gl.getExtension('WEBGL_debug_renderer_info');
+        const gpu=gl.getParameter(info?info.UNMASKED_RENDERER_WEBGL:gl.RENDERER);
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+        return name+'：可用 | '+gpu;
+    } catch(e) {return name+'：'+safeText(e);}
+}
+async function inspectFiles(probe,url) {
+    const read=async path=>{
+        if(path.protocol!=='file:') throw Error('非本地文件');
+        const r=await fetch(path,{signal:AbortSignal.timeout(4000)});
+        if(!r.ok && r.status!==0) throw Error('读取失败');
+        const data=await r.blob();
+        if(!data.size) throw Error('文件为空');
+        return data;
+    };
+    const base=new URL(url,location.href);
+    const manifest=base.pathname.endsWith('.skel')?new URL(base.href.replace(/\.skel$/,'.atlas')):base;
+    const raw=await (await read(manifest)).text();
+    let refs;
+    if(manifest===base){
+        const f=JSON.parse(raw).FileReferences;
+        if(!f?.Moc || !f.Textures?.length) throw Error('清单缺少 Moc 或贴图');
+        refs=[f.Moc,...f.Textures,...(f.Motions?.Idle||[]).map(m=>m.File)];
+    } else {
+        refs=[base.href,...raw.trim().split(/\r?\n\s*\r?\n/).map(s=>s.split(/\r?\n/)[0].trim()).filter(Boolean)];
+        if(refs.length<2) throw Error('图集未列出贴图');
+    }
+    let count=0;
+    const bad=[];
+    for(const ref of refs){
+        if(runtimeProbe!==probe || probe.cancelled) return;
+        const path=new URL(ref,base);
+        try {await read(path);} catch {bad.push(path.pathname.split('/').pop());}
+        probe.files='引用文件可读 '+(++count-bad.length)+'/'+refs.length+(bad.length?'，失败或为空 '+bad.slice(0,8).join(', '):'')+(count<refs.length?'（检查中）':'');
+    }
+}
+function actualGL(){
+    try{
+        const gl=diag.url?.endsWith('.skel')?spineScene?.player?.context?.gl:renderer?.renderer?.gl;
+        if(!gl) return '未取得（下方为独立探测）';
+        const ext=gl.getExtension('WEBGL_debug_renderer_info');
+        return gl.getParameter(gl.VERSION)+' | '+gl.getParameter(ext?ext.UNMASKED_RENDERER_WEBGL:gl.RENDERER)+' | 最大纹理 '+gl.getParameter(gl.MAX_TEXTURE_SIZE)+' | 丢失 '+gl.isContextLost();
+    }catch(e){return safeText(e);}
+}
+function details(p){
+    const deps={'Cubism Core':window.Live2DCubismCore,'PIXI':window.PIXI,'Live2DModel':window.PIXI?.live2d?.Live2DModel,'SpinePlayer':window.spine?.SpinePlayer};
+    return ['渲染检测 | '+(diag.url?.endsWith('.skel')?'Spine':diag.url?'Cubism':'无模型')+' | '+diag.phase,
+        ...Object.entries(diag.scripts).map(([k,v])=>k+'：'+v),
+        Object.entries(deps).map(([k,v])=>k+' '+(v?'已注册':'缺失')).join(' | '),
+        '模型：'+(diag.url?.split('/').slice(-2).join('/')||'无')+' | '+p.files,
+        '渲染实例：PIXI '+(renderer?.renderer?'有':'无')+' | Spine '+(spineScene?.player?'有':'无'),
+        '页面 '+document.visibilityState+' | 画面刷新回调 '+p.raf+' 次 | CPU 逻辑线程 '+navigator.hardwareConcurrency,
+        '浏览器 '+navigator.userAgent.split('Chrome/').pop().split(' ')[0],
+        '背景原图 '+wallpaper.naturalWidth+'×'+wallpaper.naturalHeight+' | 回退 '+usedFallback,
+        '音频采样率 '+(audioContext?.sampleRate||'未知')+' | 输出最大声道 '+(audioContext?.destination?.maxChannelCount??'未知')+' | 样本 '+(p.decoded||'无解码数据'),
+        ...[...document.querySelectorAll('canvas')].map(c=>'画布 '+c.width+'×'+c.height+' | CSS '+c.clientWidth+'×'+c.clientHeight+' | '+getComputedStyle(c).visibility),
+        '角色上下文 '+actualGL(),...p.gl,...diag.errors.map(e=>'JS / 加载错误：'+e)];
+}
+</script>
+
 <script src="assets/characters/l2d/cubism/core.js"></script>
 <script src="assets/characters/l2d/cubism/pixi.js"></script>
 <script src="assets/characters/l2d/cubism/display.js"></script>
@@ -42,6 +135,24 @@ html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#201b
 <script src="assets/characters/l2d/spine-player.js"></script>
 <script>
 const wallpaper = document.querySelector('#wallpaper');
+const systemBackground = document.querySelector('#system-background');
+systemBackground.onerror = () => {
+    systemBackground.hidden = true;
+    logRuntimeEvent('Windows 壁纸读取失败，已使用系统桌面底色');
+};
+window.setSystemBackground = function (background) {
+    if (!wallpaper.hidden) return;
+    document.body.style.backgroundColor = background.color;
+    if (!background.url) {
+        systemBackground.hidden = true;
+        systemBackground.removeAttribute('src');
+        return;
+    }
+    if (systemBackground.hidden || systemBackground.getAttribute('src') !== background.url) {
+        systemBackground.hidden = false;
+        systemBackground.src = background.url;
+    }
+};
 const character = document.querySelector('#character');
 const notice = document.querySelector('#notice');
 const bubble = document.querySelector('#speech-bubble');
@@ -61,6 +172,145 @@ let bottomInset = 0;
 let framing = { x: 0, y: 0, scale: 1 };
 const eyeLine = 0.324;
 let requestId = 0;
+let modelHealth = '未加载';
+let webglLost = false;
+let runtimeProbe;
+const runtimeEvents = [];
+let modelFrameCount = 0;
+
+function recordModelFrame() {
+    modelFrameCount += 1;
+}
+
+function logRuntimeEvent(message) {
+    runtimeEvents.push(new Date().toLocaleTimeString() + ' ' + message);
+    if (runtimeEvents.length > 20) runtimeEvents.shift();
+}
+
+character.addEventListener('webglcontextlost', () => {
+    webglLost = true;
+    logRuntimeEvent('WebGL 上下文丢失');
+}, true);
+character.addEventListener('webglcontextrestored', () => {
+    webglLost = false;
+    logRuntimeEvent('WebGL 上下文恢复');
+}, true);
+const wallpaperError = document.querySelector('#wallpaper-error');
+let requestedWallpaper;
+let fallbackWallpaper;
+let usedFallback = false;
+
+function setWallpaper(url, fallback) {
+    if (url === requestedWallpaper && fallback === fallbackWallpaper) return;
+    requestedWallpaper = url;
+    fallbackWallpaper = fallback;
+    usedFallback = false;
+    wallpaperError.hidden = Boolean(url);
+    if (url) wallpaper.src = url;
+    else wallpaper.removeAttribute('src');
+}
+
+wallpaper.addEventListener('error', () => {
+    if (wallpaper.hidden) return;
+    logRuntimeEvent('壁纸图片无法加载');
+    if (!usedFallback && fallbackWallpaper && fallbackWallpaper !== requestedWallpaper) {
+        usedFallback = true;
+        wallpaper.src = fallbackWallpaper;
+        return;
+    }
+    wallpaperError.hidden = false;
+});
+
+window.startRuntimeCheck = async function (token, url, playSample) {
+    const probe = {
+        token, voice: url ? 'pending' : '', started: performance.now(),
+        firstFrame: modelFrameCount, sampleNode: null,
+    };
+    window.stopRuntimeSample(runtimeProbe?.token);
+    runtimeProbe = probe;
+    probe.raf=0;
+    requestAnimationFrame(function count(){
+        if(runtimeProbe===probe && !probe.cancelled && performance.now()-probe.started<8000){
+            probe.raf++;
+            requestAnimationFrame(count);
+        }
+    });
+    probe.files=diag.url?'检查中':'跳过';
+    if(diag.url) inspectFiles(probe,diag.url).catch(e=>probe.files='清单检查失败 '+safeText(e));
+    probe.gl=diag.gl??=(['webgl','webgl2'].map(testGL));
+    if (!url) return;
+    try {
+        const context = audioContext || (audioContext = new AudioContext());
+        const buffer = await decodeVoice(url, context);
+        probe.decoded=buffer.duration.toFixed(2)+' 秒 | '+buffer.sampleRate+' Hz | '+buffer.numberOfChannels+' 声道';
+        if (runtimeProbe !== probe || probe.cancelled) return;
+        if (!playSample) {
+            probe.voice = '正常：本地语音样本可解码（未播放）';
+            return;
+        }
+        await readySpeechAudio();
+        if (runtimeProbe !== probe || probe.cancelled) return;
+        const source = context.createBufferSource();
+        probe.sampleNode = source;
+        source.buffer = buffer;
+        source.connect(context.destination);
+        source.onended = () => {
+            source.disconnect();
+            probe.sampleNode = null;
+            probe.voice = 'Web Audio 已播完测试片段，请确认是否听到';
+        };
+        source.start(0, 0, Math.min(2, buffer.duration));
+    } catch (e) {
+        reportFailure('语音 '+e);
+        probe.voice = playSample ? '异常：试听未能启动' : '异常：本地语音样本无法读取或解码';
+    }
+};
+
+window.stopRuntimeSample = function (token) {
+    if (!runtimeProbe || runtimeProbe.token !== token) return;
+    runtimeProbe.cancelled = true;
+    runtimeProbe.sampleNode?.stop();
+};
+
+window.inspectLayer = function (expected) {
+    const image = wallpaper.hidden ? systemBackground : wallpaper;
+    const rect = image.getBoundingClientRect();
+    const canvas = character.querySelector('.spine-layer canvas') || renderer?.view;
+    const transparent = node => getComputedStyle(node).backgroundColor === 'rgba(0, 0, 0, 0)';
+    return JSON.stringify({
+        time: Math.round(performance.now()), frames: modelFrameCount,
+        viewport: innerWidth + '×' + innerHeight + ' @' + devicePixelRatio,
+        image: image.hidden ? '无图片层' : image.naturalWidth + '×' + image.naturalHeight,
+        decoded: image.complete && image.naturalWidth > 0,
+        matches: wallpaper.src === expected, off: wallpaper.hidden,
+        layout: wallpaper.style.width + ' / ' + wallpaper.style.objectPosition,
+        rect: [rect.x,rect.y,rect.width,rect.height].map(Math.round).join(','),
+        cover: rect.left <= 1 && rect.top <= 1 && rect.right >= innerWidth-1 && rect.bottom >= innerHeight-1,
+        canvas: canvas ? canvas.width + '×' + canvas.height : '未创建',
+        transparent: transparent(document.body) && transparent(document.documentElement),
+        hidden: document.hidden, model: modelHealth, painted: Boolean(window.paintedModel),
+        lost: webglLost, audio: audioContext?.state || '未初始化', errors: diag.errors.slice(-3)
+    });
+};
+
+window.runtimeCheck = function () {
+    if (!runtimeProbe) return null;
+    const image = wallpaper.hidden ? (systemBackground.hidden ? '已关闭，使用系统桌面底色' : '已关闭，使用 Windows 壁纸') : !wallpaper.getAttribute('src') ? '异常：没有可用壁纸' :
+        !wallpaper.complete ? '等待：图片仍在加载' :
+        !wallpaper.naturalWidth ? '异常：图片无法读取或解码' :
+        usedFallback ? '警告：所选图片无法解码，已显示默认壁纸' : '正常：图片已加载';
+    return {
+        token: runtimeProbe.token,
+        voice: runtimeProbe.voice,
+        elapsedMs: Math.round(performance.now() - runtimeProbe.started),
+        frames: modelFrameCount - runtimeProbe.firstFrame,
+        audioState: audioContext?.state || '未初始化',
+        wallpaper: image,
+        model: webglLost ? '异常：WebGL 上下文丢失' : modelHealth,
+        viewport: [innerWidth, innerHeight].join(' × ') + ' CSS px | DPR ' + devicePixelRatio,
+        events: runtimeEvents.slice(), diagnostics: details(runtimeProbe),
+    };
+};
 
 function frameModel() {
     if (spineScene) frameSpine(spineScene);
@@ -260,7 +510,10 @@ function playSpine(url) {
                 alpha: true,
                 premultipliedAlpha: false,
                 showControls: false,
-                update(instance) { animateSpineMouth(instance); },
+                update(instance) {
+                    if (spineScene?.player === instance) recordModelFrame();
+                    animateSpineMouth(instance);
+                },
                 viewport: { padLeft: 0, padRight: 0, padTop: 0, padBottom: 0 },
                 success(instance) {
                     const animations = instance.skeleton.data.animations;
@@ -427,24 +680,29 @@ async function readySpeechAudio() {
     if (audioContext.state !== 'running') await audioContext.resume();
 }
 
+async function decodeVoice(url, context) {
+    const bytes = await new Promise((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        request.open('GET', url);
+        request.responseType = 'arraybuffer';
+        request.onload = () => request.response?.byteLength ? resolve(request.response) : reject(new Error('Empty audio'));
+        request.onerror = () => reject(new Error('Cannot read voice file'));
+        request.send();
+    });
+    return context.decodeAudioData(bytes);
+}
+
 async function prepareSpeech(line) {
     if (!line) return null;
     try {
         await readySpeechAudio();
-        const bytes = await new Promise((resolve, reject) => {
-            const request = new XMLHttpRequest();
-            request.open('GET', line.url);
-            request.responseType = 'arraybuffer';
-            request.onload = () => request.response?.byteLength ? resolve(request.response) : reject(new Error('Empty audio'));
-            request.onerror = () => reject(new Error('Cannot read English voice file'));
-            request.send();
-        });
         return {
-            buffer: await audioContext.decodeAudioData(bytes), text: line.text,
+            buffer: await decodeVoice(line.url, audioContext), text: line.text,
             mood: line.mood, pose: line.pose, face: line.face,
         };
     } catch (error) {
-        console.warn('L2D English voice', error);
+        logRuntimeEvent('互动语音读取或解码失败');
+        console.warn('L2D voice', error);
         return null;
     }
 }
@@ -598,10 +856,14 @@ function beginSpeech(prepared, model, spineModel) {
     line.pages = captionSchedule(prepared.text, prepared.buffer.duration);
     line.page = 0;
     source.onended = () => {
-        if (speech === line) endSpeech();
+        if (speech === line) {
+            logRuntimeEvent('互动语音播放结束');
+            endSpeech();
+        }
     };
     line.startedAt = audioContext.currentTime;
     source.start(line.startedAt);
+    logRuntimeEvent('互动语音已提交播放（Web Audio：' + audioContext.state + '）');
     startVoiceFace(line, prepared);
     if (line.pages.length) {
         bubble.hidden = false;
@@ -667,6 +929,7 @@ window.clickCharacter = function (x, y) {
         const manager = current.internalModel.motionManager;
         if (manager.state.currentGroup && manager.state.currentGroup !== 'Idle') return;
     }
+    logRuntimeEvent('角色点击已命中');
     const token = ++actionToken;
     pendingAction = { token, model: current, spine: spineScene };
     return { token, spine: Boolean(spineScene) };
@@ -693,6 +956,7 @@ async function prepareCubismAction(model, url) {
 window.playCharacterAction = async function (token, url, line) {
     if (pendingAction?.token !== token) return;
     const request = pendingAction;
+    if (!line) logRuntimeEvent('本次互动没有可用本地语音');
     try {
         const motion = request.spine ? null : prepareCubismAction(request.model, url).catch(error => {
             console.warn('L2D interaction', error);
@@ -713,14 +977,43 @@ window.playCharacterAction = async function (token, url, line) {
             }
         }
         if (pendingAction === request) beginSpeech(prepared, request.model, request.spine);
+    } catch (error) {
+        logRuntimeEvent('角色互动执行失败');
+        console.warn('Character interaction', error);
     } finally {
         if (pendingAction === request) pendingAction = undefined;
     }
 };
 
+window.setWallpaperLayout = function (layout = {}) {
+    const zoom = Math.max(100, Math.min(300, layout.zoom || 100));
+    const x = Math.max(0, Math.min(100, layout.x ?? 50));
+    const y = Math.max(0, Math.min(100, layout.y ?? 50));
+    // Align the enlarged box and its cover crop to the same relative point.
+    Object.assign(wallpaper.style, {
+        width: zoom + '%', height: zoom + '%',
+        left: (100 - zoom) * x / 100 + '%',
+        top: (100 - zoom) * y / 100 + '%',
+        objectPosition: x + '% ' + y + '%',
+    });
+};
+
 window.setScene = async function (scene) {
-    if (scene.wallpaper) wallpaper.src = scene.wallpaper;
-    else wallpaper.removeAttribute('src');
+    wallpaper.hidden = Boolean(scene.hideWallpaper || scene.overlayOnly);
+    if (scene.overlayOnly) {
+        document.documentElement.style.background = document.body.style.background = 'transparent';
+        systemBackground.hidden = true;
+        wallpaperError.hidden = true;
+    } else if (wallpaper.hidden) {
+        setWallpaper('', '');
+        wallpaperError.hidden = true;
+        window.setSystemBackground(scene.systemBackground || {color: '#201b16'});
+    } else {
+        systemBackground.hidden = true;
+        document.body.style.backgroundColor = '#201b16';
+        window.setWallpaperLayout(scene.wallpaperLayout);
+        setWallpaper(scene.wallpaper, scene.fallbackWallpaper);
+    }
     const nextInset = Math.max(0, scene.bottomInset || 0);
     const nextFraming = {
         x: (scene.framing?.x || 0) / 100,
@@ -730,12 +1023,17 @@ window.setScene = async function (scene) {
     const changed = nextInset !== bottomInset || nextFraming.x !== framing.x ||
         nextFraming.y !== framing.y || nextFraming.scale !== framing.scale;
     bottomInset = nextInset;
+    document.documentElement.style.setProperty("--taskbar-inset", String(bottomInset) + "px");
     framing = nextFraming;
     if (desired === scene.model && desired) {
         if (changed) frameModel();
         return;
     }
+    window.paintedModel = null;
     desired = scene.model;
+    diag.url=desired;
+    diag.phase=desired?'检查运行库':'无模型';
+    modelHealth = desired ? '等待：正在加载造型' : '未加载';
     if (desired && !audioContext) {
         readySpeechAudio().catch(error => console.warn('Speech audio warm-up', error));
     }
@@ -752,16 +1050,23 @@ window.setScene = async function (scene) {
         spineScene = undefined;
         current?.destroy();
         current = undefined;
+        if (renderer) renderer.render();
         notice.textContent = "暂无角色模型。请在「人物 → UTTU 人物」中下载角色。";
         notice.hidden = Boolean(scene.characterHidden);
         return;
     }
 
+    function markPainted() {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (request === requestId) window.paintedModel = scene.model;
+        }));
+    }
     let model;
     try {
         if (scene.model.endsWith('.skel')) {
             if (!window.spine?.SpinePlayer) throw new Error('Missing Spine Player');
-            const prepared = await playSpine(scene.model);
+            diag.phase='创建 Spine 播放器并加载资源';
+        const prepared = await playSpine(scene.model);
             if (request !== requestId) {
                 removeSpine(prepared);
                 return;
@@ -772,19 +1077,28 @@ window.setScene = async function (scene) {
             spineScene = prepared;
             activeModelUrl = scene.model;
             prepared.layer.style.visibility = 'visible';
+            diag.phase='Spine 已加载';
+        modelHealth = prepared.idle ? '正常：Spine 造型与待机动画已加载' : '警告：Spine 造型缺少待机动画';
             frameModel();
+            markPainted();
             return;
         }
         if (!window.PIXI?.live2d?.Live2DModel || !window.Live2DCubismCore) throw new Error("Missing Cubism runtime");
         if (!renderer) {
-            renderer = new PIXI.Application({
+            diag.phase='创建 PIXI 渲染器';
+        renderer = new PIXI.Application({
                 backgroundAlpha: 0,
+                clearBeforeRender: true,
                 antialias: true,
                 resolution: window.devicePixelRatio || 1,
                 autoDensity: true
             });
+            renderer.ticker.add(() => {
+                if (current) recordModelFrame();
+            });
             character.append(renderer.view);
         }
+        diag.phase='读取 Cubism 模型';
         model = await PIXI.live2d.Live2DModel.from(scene.model, {
             autoInteract: false,
             motionPreload: 'IDLE'
@@ -799,7 +1113,7 @@ window.setScene = async function (scene) {
             return;
         }
         idleMotion?.setIsLoop(true);
-        await model.motion('Idle', 0, PIXI.live2d.MotionPriority.FORCE);
+        const idlePlaying = await model.motion('Idle', 0, PIXI.live2d.MotionPriority.FORCE);
         if (request !== requestId) {
             model.destroy();
             return;
@@ -818,14 +1132,23 @@ window.setScene = async function (scene) {
         removeSpine(spineScene);
         spineScene = undefined;
         anchors = nextAnchors;
+        diag.phase='Cubism 已加载';
+        modelHealth = idlePlaying ? '正常：Live2D 造型与待机动画已加载' : '警告：Live2D 造型未能启动待机动画';
         frameModel();
+        markPainted();
     } catch (error) {
         if (request !== requestId) return;
+        const reason=String(error?.message||error);
+        reportFailure(diag.phase+' | '+reason+' | '+(error?.stack?.split('\n')[1]||''));
+        diag.phase+='失败';
+        const missingRuntime = reason.startsWith('Missing ');
+        modelHealth = missingRuntime ? '异常：缺少角色渲染组件' : '异常：造型或待机动画加载失败';
+        logRuntimeEvent(modelHealth);
         console.error(error);
         model?.destroy();
         if (current === model) current = undefined;
         desired = undefined;
-        notice.textContent = error.message.startsWith('Missing ') ? '缺少角色渲染组件，请按 README 安装运行库。' : '角色动画加载失败，请重新选择造型。';
+        notice.textContent = missingRuntime ? '缺少角色渲染组件，请按 README 安装运行库。' : '角色动画加载失败，请重新选择造型。';
         notice.hidden = false;
     }
 };

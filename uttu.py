@@ -82,6 +82,61 @@ def download_once(url, path):
     return path
 
 
+class Scrapbook(HTMLParser):
+    categories = {"1": "主线剧情", "2": "角色故事", "illus-grid": "立绘", "bg-grid": "背景"}
+
+    def __init__(self):
+        super().__init__()
+        self.groups = {title: {} for title in self.categories.values()}
+        self.names = {}
+        self.grid = None
+        self.pending = None
+
+    def handle_starttag(self, tag, attributes):
+        attrs = dict(attributes)
+        ident = attrs.get("id") or ""
+        if ident.endswith("-grid"):
+            self.grid = ident
+            self.pending = None
+        kind = attrs.get("data-type-id")
+        chapter = attrs.get("data-chapter-id", "")
+        if kind in ("1", "2") and chapter.isdigit() and attrs.get("data-loc"):
+            try:
+                title = json.loads(attrs["data-loc"]).get("chs")
+            except ValueError:
+                title = None
+            if title:
+                self.names[f"story{kind}_{chapter}"] = title
+        key = attrs.get("data-img")
+        if key:
+            self.pending = None
+            if not re.fullmatch(r"[\w./-]+", key) or ".." in key.split("/") or key.startswith("/"):
+                return
+            if self.grid == "sb-grid" and kind in ("1", "2") and chapter.isdigit():
+                self.pending = self.categories[kind], f"story{kind}_{chapter}", key
+            elif self.grid in ("illus-grid", "bg-grid"):
+                version = attrs.get("data-version", "")
+                if re.fullmatch(r"\d+_\d+|s\d+|others", version):
+                    folder = "illustration_" + version if self.grid == "illus-grid" else version
+                    self.names[folder] = "其他" if version == "others" else version.replace("_", ".")
+                    self.pending = self.categories[self.grid], folder, key
+        elif tag == "img" and self.pending:
+            category, folder, key = self.pending
+            self.pending = None
+            url = attrs.get("src", "")
+            if url.startswith(ART + "/"):
+                title = attrs.get("alt") or PurePosixPath(key).stem
+                self.groups[category].setdefault(folder, []).append((title, key, url))
+
+
+def scrapbook(html=None):
+    parser = Scrapbook()
+    parser.feed(html if html is not None else read(SITE + "/gallery/scrapbook/"))
+    if not any(parser.groups.values()):
+        raise ValueError("UTTU 未返回可用的剪贴簿目录")
+    return parser.groups, parser.names
+
+
 class Gallery(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -118,6 +173,68 @@ def backgrounds(html=None):
     return parser.items
 
 
+def wallpaper_folder(root, group):
+    if re.fullmatch(r"story[12]_\d+", group):
+        return root / ("main_story" if group[5] == "1" else "character_story") / group.split("_")[1]
+    version = group.removeprefix("illustration_")
+    if not re.fullmatch(r"\d+_\d+|s\d+|others", version):
+        raise ValueError("未知壁纸分类")
+    return root / ("illustrations" if version != group else "backgrounds") / version
+
+
+def migrate_wallpapers(root, state):
+    for category in ("main_story", "character_story", "illustrations", "backgrounds"):
+        (root / category).mkdir(parents=True, exist_ok=True)
+    for folder in root.iterdir():
+        if not folder.is_dir() or folder.is_symlink() or folder.is_junction():
+            continue
+        try:
+            target = wallpaper_folder(root, folder.name)
+        except ValueError:
+            continue
+        if not target.resolve().is_relative_to(root.resolve()):
+            continue
+        target.mkdir(exist_ok=True)
+        for image in folder.glob("*.webp"):
+            destination = target / image.name
+            if image.is_file() and not destination.exists():
+                image.rename(destination)
+        if not any(folder.iterdir()):
+            folder.rmdir()
+
+    def relocated(value):
+        if not value:
+            return value
+        path = Path(value)
+        if path.parent.parent.parent == root:
+            categories = dict(zip(Scrapbook.categories.values(),
+                                  ("main_story", "character_story", "illustrations", "backgrounds")))
+            category = categories.get(path.parent.parent.name)
+            if category:
+                candidate = root / category / path.parent.name / path.name
+                if candidate.is_file():
+                    return str(candidate)
+        if path.parent.parent != root or path.exists():
+            return value
+        try:
+            new_path = wallpaper_folder(root, path.parent.name) / path.name
+        except ValueError:
+            return value
+        return str(new_path) if new_path.is_file() else value
+
+    for prefix in ("", "second_"):
+        key = prefix + "wallpaper"
+        if key in state:
+            state[key] = relocated(state[key])
+        layouts = state.get(key + "_layouts", {})
+        for path in list(layouts):
+            new_path = relocated(path)
+            if path != new_path:
+                layouts.setdefault(new_path, layouts.pop(path))
+    if "library" in state:
+        state["library"] = [relocated(path) for path in state["library"]]
+
+
 def wallpaper(entry, version, backgrounds):
     _, key, _ = entry
     relative = PurePosixPath(key)
@@ -126,7 +243,7 @@ def wallpaper(entry, version, backgrounds):
     relative = relative.with_suffix(".webp")
     url = f"{ART}/storybg/{quote(str(relative))}"
     try:
-        return download(url, backgrounds / version / relative.name)
+        return download(url, wallpaper_folder(backgrounds, version) / relative.name)
     except HTTPError as error:
         if error.code == 404:
             raise OSError("UTTU 上的这张壁纸已不可用。") from error

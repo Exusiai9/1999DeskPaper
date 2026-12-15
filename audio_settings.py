@@ -1,7 +1,13 @@
 """Settings and lifetime for desktop audio that controls the avatar's mouth."""
 from time import monotonic
+from datetime import datetime
+import platform
+import os
+import PySide6
+import voice
 import json
 from pathlib import Path
+import desk_diagnostics as diagnostics
 from functools import lru_cache
 
 
@@ -61,13 +67,15 @@ def expression_options(stem, cache=""):
     return options
 
 
-from PySide6.QtCore import QFileInfo, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QPainter, QPixmap
+from PySide6.QtCore import QRectF, QFileInfo, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileIconProvider, QFormLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton,
+    QWidget, QVBoxLayout, QApplication, QCheckBox, QComboBox, QFileIconProvider, QFormLayout, QHBoxLayout,
+    QLabel, QListView, QPlainTextEdit, QProgressBar, QPushButton, QSlider, QMessageBox,
 )
 
 from desktop_audio import CoreAudio
-from library import PanelDialog
+from library import PanelDialog, PanelCombo
 
 
 class AudioFollow(QObject):
@@ -159,24 +167,534 @@ class AudioFollow(QObject):
             self.core = None
 
 
+class RuntimeDiagnostics(PanelDialog):
+    def __init__(self, desk):
+        super().__init__(desk, "运行检测", resizable=True)
+        self.desk = desk
+        self.resize(740, 560)
+        hint = QLabel("检测当前壁纸、角色、L2D 和语音。可点击角色复现问题，再重新检测并复制报告发给维护者。")
+        hint.setWordWrap(True)
+        self.body.addWidget(hint)
+        navigation = QHBoxLayout()
+        navigation.addWidget(QLabel("跳转到"))
+        self.sections = PanelCombo()
+        self.sections.setMaxVisibleItems(10)
+        self.sections.activated.connect(self.jump_section)
+        navigation.addWidget(self.sections, 1)
+        self.body.addLayout(navigation)
+        self.report = QPlainTextEdit()
+        self.report.setReadOnly(True)
+        self.report.setAccessibleName("运行检测报告")
+        self.body.addWidget(self.report)
+        buttons = QHBoxLayout()
+        self.retry = QPushButton("重新检测")
+        self.retry.clicked.connect(self.start)
+        buttons.addWidget(self.retry)
+        self.listen = QPushButton("试听语音")
+        self.listen.setEnabled(False)
+        self.listen.clicked.connect(lambda: self.start(play_sample=True))
+        buttons.addWidget(self.listen)
+        self.copy = QPushButton("复制报告")
+        self.copy.clicked.connect(self.copy_report)
+        buttons.addWidget(self.copy)
+        buttons.addStretch()
+        self.body.addLayout(buttons)
+        observations = QFormLayout()
+        self.picture = PanelCombo()
+        self.picture.addItems(["未确认", "正常", "黑屏", "闪烁"])
+        observations.addRow("实际画面", self.picture)
+        self.heard = PanelCombo()
+        self.heard.addItems(["未确认", "听到了", "没听到"])
+        observations.addRow("试听结果", self.heard)
+        self.body.addLayout(observations)
+        self.summary = []
+        self.picture.currentTextChanged.connect(self.show_report)
+        self.heard.currentTextChanged.connect(self.show_report)
+        self.timer = QTimer(self)
+        self.timer.setInterval(250)
+        self.timer.timeout.connect(self.poll)
+        self.finished.connect(self.timer.stop)
+        self.finished.connect(self.stop_sample)
+        self.finished.connect(self.deleteLater)
+        QTimer.singleShot(0, self, self.start)
+
+    def copy_report(self):
+        QApplication.clipboard().setText(self.report.toPlainText())
+        self.copy.setText("已复制")
+
+    def stop_sample(self):
+        if hasattr(self, "token"):
+            self.desk.character_stage.page().runJavaScript(
+                f"window.stopRuntimeSample?.({json.dumps(self.token)})"
+            )
+
+    def jump_section(self, index):
+        line = self.sections.itemData(index)
+        if line is None:
+            return
+        cursor = self.report.textCursor()
+        cursor.setPosition(self.report.document().findBlockByNumber(line).position())
+        self.report.setTextCursor(cursor)
+        self.report.ensureCursorVisible()
+
+    def show_report(self):
+        if not self.summary or self.timer.isActive():
+            return
+        observations = [
+            f"实际画面（用户确认）：{self.picture.currentText()}",
+            f"试听结果（用户确认）：{self.heard.currentText()}",
+        ]
+        lines = diagnostics.format_report(self.summary, observations)
+        self.sections.clear()
+        self.sections.addItem("报告顶部", 0)
+        for index, line in enumerate(lines):
+            if line.startswith("【") and line.endswith("】"):
+                self.sections.addItem(line[1:-1], index)
+        self.sections.setEnabled(True)
+        self.report.setPlainText("\n".join(lines))
+        self.copy.setText("复制报告")
+
+    def sample_layers(self, phase):
+        token = self.token
+        for title, window in (("主屏", self.desk), ("副屏", self.desk.second)):
+            if window is None:
+                continue
+            overlay = getattr(window, "character_overlay", None)
+            expected = json.dumps(getattr(window, "last_scene", {}).get("wallpaper", ""))
+            views = [(title+"桌面层", window.stage)]
+            if overlay:
+                views.append((title+"置顶层", overlay.view))
+            for key, view in views:
+                def receive_layer(raw, label=key):
+                    if token != self.token or not raw:
+                        return
+                    try:
+                        sample = json.loads(raw)
+                    except (ValueError, TypeError):
+                        return
+                    if isinstance(sample, dict):
+                        self.samples.setdefault(label, {})[phase] = sample
+                view.page().runJavaScript(f"window.inspectLayer?.({expected})", receive_layer)
+
+    def start(self, *, play_sample=False):
+        self.summary = []
+        self.play_sample = play_sample
+        if play_sample:
+            self.heard.setCurrentIndex(0)
+        self.listen.setEnabled(False)
+        self.sections.setEnabled(False)
+        self.retry.setEnabled(False)
+        self.copy.setEnabled(False)
+        self.copy.setText("复制报告")
+        self.report.setPlainText("正在检查本地资源和渲染状态…")
+        desk = self.desk
+        state = desk.state
+        slug = state.get("character")
+        stem = desk.current_stem()
+        hidden = state.get("character_hidden", False)
+        scene = getattr(desk, "diagnostic_scene", {})
+        record = state.get("characters", {}).get(slug, {})
+        language = record.get("voice_language", "en")
+        language_label = voice.VOICE_LANGUAGES.get(language, language)
+        self.lines = [
+            "1999DeskPaper 运行检测",
+            f"当前版本：{diagnostics.VERSION} | 程序标识：{diagnostics.build_id()}",
+            datetime.now().astimezone().isoformat(timespec="seconds"),
+            f"Windows {platform.version()} | PySide6 {PySide6.__version__}",
+            f"模式：{'桌面壁纸' if desk.attached else '普通窗口'}",
+            f"图形后端：{'SwiftShader' if '--use-angle=swiftshader' in os.environ.get('QTWEBENGINE_CHROMIUM_FLAGS', '').split() else '系统默认'}",
+            f"角色：{slug or '未选择'} | 造型：{stem or '未选择'}"
+            + (" | 已隐藏" if hidden else ""),
+        ]
+        self.lines.append("【桌面挂载与任务栏】")
+        self.lines.extend(desk.desktop_diagnostics())
+        self.lines.append("【壁纸文件与路径】")
+        project = Path(__file__).resolve().parent
+        paths = getattr(desk, "wallpaper_diagnostic", {})
+        for label, key in (("选中壁纸", "selected"), ("默认壁纸", "default")):
+            value = paths.get(key)
+            if not value:
+                self.lines.append(f"{label}：未设置")
+                continue
+            path = Path(value)
+            display = str(path.relative_to(project)) if path.is_relative_to(project) else f"项目外/{path.name}"
+            self.lines.append(f"{label}：{display}（{'文件存在' if path.is_file() else '文件缺失'}）")
+        self.lines.append(f"壁纸地址：{'已传给渲染页面' if scene.get('wallpaper') else '未生成'}")
+        default_in_project = project / "assets" / "backgrounds" / "backgrounds" / "1_0" / "0xiangzinei.webp"
+        self.lines.append(f"运行目录内的内置壁纸：{'存在' if default_in_project.is_file() else '缺失'}")
+        self.wallpaper_fallback = bool(state.get("wallpaper") and
+                                       not Path(state["wallpaper"]).is_file())
+        self.model_expected = bool(slug and not hidden)
+        self.model_missing = self.model_expected and not scene.get("model")
+        self.voice_label = f"语音（{language_label}）"
+        self.voice_status = "跳过：尚未选择角色"
+        url = None
+        if slug:
+            try:
+                root = Path(__file__).resolve().parent / "assets" / "characters"
+                folder = voice.voice_folder(root, slug, language)
+                rows = voice.load_index(folder) or voice.load_index(folder, "partial.json")
+                sample = voice.choose_voice(slug, stem, root, root, allow_download=False, language=language)
+                fallback = bool(sample and not rows and language != "en")
+                if sample:
+                    url = QUrl.fromLocalFile(str(sample[0])).toString()
+                    self.voice_status = "警告：所选语言缺少本地语音，使用英文回退" if fallback else ""
+                else:
+                    self.voice_status = "异常：没有可播放的本地语音"
+            except (OSError, ValueError, TypeError, KeyError):
+                self.voice_status = "异常：语音文件或索引无法读取"
+        self.partial_result = None
+        try:
+            self.extra = diagnostics.collect(desk, scene, stem, url)
+        except Exception as error:
+            self.extra = ['【扩展检测】', '扩展检测未完成 '+type(error).__name__]
+        self.has_sample = bool(url)
+        self.token = str(monotonic())
+        self.deadline = monotonic() + 8
+        self.samples = {}
+        self.sample_layers(0)
+        QTimer.singleShot(800, self, lambda: self.sample_layers(1))
+        arguments = json.dumps([self.token, url, play_sample])
+        desk.character_stage.page().runJavaScript(f"window.startRuntimeCheck?.(...{arguments})")
+        self.timer.start()
+
+    def poll(self):
+        if monotonic() >= self.deadline:
+            if self.partial_result:
+                self.lines.append('页面检测中断或超时，保留最近一次采样')
+                if self.partial_result.get('voice')=='pending':
+                    self.partial_result['voice']='语音检测未完成'
+            self.finish(self.partial_result)
+            return
+        self.desk.character_stage.page().runJavaScript(
+            "JSON.stringify(window.runtimeCheck?.() ?? null)", self.receive
+        )
+
+    def receive(self, raw):
+        if not self.timer.isActive() or not raw:
+            return
+        try:
+            result = json.loads(raw)
+        except (ValueError,TypeError):
+            return
+        if not isinstance(result,dict) or result.get('token') != self.token:
+            return
+        self.partial_result = result
+        if result.get('elapsedMs',0)<5000 and any('检查中' in row for row in result.get('diagnostics',[])):
+            return
+        if (result and result["token"] == self.token and result["voice"] != "pending"
+                and result["elapsedMs"] >= 1000):
+            self.finish(result)
+
+    def finish(self, result=None):
+        self.timer.stop()
+        result = result or {}
+        self.lines.append("【壁纸与人物运行状态】")
+        stage_error = self.desk.stage_problem
+        if not result and self.play_sample:
+            self.stop_sample()
+        if not result:
+            self.lines.append(f"渲染页面：异常（{stage_error or '检测未在 8 秒内返回'}）")
+        wallpaper = result.get("wallpaper", "未验证")
+        if self.desk.character_stage is not self.desk.stage:
+            wallpaper = "角色置顶中，背景在独立桌面窗口"
+
+        if self.wallpaper_fallback and self.desk.state.get("show_wallpaper", True):
+            wallpaper += "；所选壁纸文件缺失，已尝试使用默认壁纸"
+        self.lines.append(f"壁纸：{wallpaper}")
+        model = result.get("model", "未验证")
+        if not self.model_expected:
+            model = "跳过：角色已隐藏或尚未选择"
+        elif self.model_missing:
+            model = "异常：缺少当前造型的模型文件"
+        self.lines.append(f"L2D：{model}")
+        voice_status = [self.voice_status] if self.voice_status else []
+        if self.has_sample:
+            voice_status.append(result.get("voice", "未验证语音解码"))
+        if result:
+            self.lines.append(f"渲染分辨率：{result['viewport']}")
+            if self.model_expected and not self.model_missing:
+                frames = result["frames"]
+                duration = result["elapsedMs"]
+                qualifier = "" if frames else "（警告：采样期间没有模型帧回调）"
+                self.lines.append(f"模型更新：{duration} ms 内 {frames} 次{qualifier}")
+        self.lines.append("【语音与试听】")
+        self.lines.append(f"{self.voice_label}：{'；'.join(voice_status)}")
+        if result:
+            self.lines.append(f"音频引擎：{result['audioState']}")
+        try:
+            self.lines.extend(diagnostics.display_report(self.desk, self.samples))
+        except Exception as error:
+            self.lines.extend(["【分层检测】", "分层检测未完成 " + type(error).__name__])
+        self.lines.extend(self.extra)
+        self.lines.append("【页面与角色渲染】")
+        self.lines.extend(result.get("diagnostics") or ["未收到扩展数据，请检查 stage.html 版本和页面加载状态"])
+        self.lines.append("【页面与互动事件】")
+        self.lines.extend(result.get("events") or ["未记录到相关事件"])
+        self.lines.append("【本次启动操作统计】")
+        self.lines.extend([f"{name} × {count}" for name, count in diagnostics.counts.items()] or ["尚无操作"])
+        self.lines.append("【最近 60 条操作记录】")
+        self.lines.extend(list(diagnostics.history) or ["尚无操作"])
+        self.summary = list(self.lines)
+        self.show_report()
+        self.listen.setEnabled(self.has_sample and not stage_error)
+        self.retry.setEnabled(True)
+        self.copy.setEnabled(True)
+
+
+class SettingSwitch(QCheckBox):
+    def __init__(self, screen_label, parent, text="显示壁纸"):
+        super().__init__(text, parent)
+        self.setAccessibleName(screen_label + text)
+        self.setStyleSheet('QCheckBox { font-family: "Noto Serif SC", SimSun; font-size:15px; font-weight:400; color:#9f9f9f; }')
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(max(15 * len(text) + 1, self.fontMetrics().horizontalAdvance(self.text())) + 45, 28)
+
+    def hitButton(self, point):
+        return self.rect().contains(point)
+
+    def paintEvent(self, event):
+        from PySide6.QtGui import QPainter, QColor
+        from PySide6.QtCore import QRectF
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QColor("#9f9f9f"))
+        painter.drawText(self.rect().adjusted(0, 0, -45, 0),
+                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self.text())
+        x = self.width() - 35
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#d15224" if self.isChecked() else "#525252"))
+        painter.drawRoundedRect(QRectF(x, 5.25, 35, 17.5), 8.75, 8.75)
+        painter.setBrush(QColor("#ffffff"))
+        painter.drawEllipse(QRectF(x + (20 if self.isChecked() else 2.5), 7.75, 12.5, 12.5))
+        painter.end()
+
+
+class LayoutButton(QPushButton):
+    def paintEvent(self, event):
+        from PySide6.QtGui import QColor, QPen
+        color = "#ec793e" if self.underMouse() or self.hasFocus() else "#eadfcd"
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(QColor(color if self.isEnabled() else "#776e65"), 1.6))
+            painter.setBrush(QColor("#221f1c"))
+            for y, knob in ((9, 13), (15, 19), (21, 11)):
+                painter.drawLine(7, y, 23, y)
+                painter.drawEllipse(QRectF(knob - 2, y - 2, 4, 4))
+
+
+class WallpaperPreview(QWidget):
+    wheel_zoom = Signal(int)
+
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y()
+        if delta:
+            self.wheel_zoom.emit(round(delta / 12) or (1 if delta > 0 else -1))
+            event.accept()
+
+    changed = Signal()
+
+    def __init__(self, image, screen_size, saved):
+        super().__init__()
+        self.image = image
+        self.setFixedSize(screen_size.scaled(500, 280, Qt.AspectRatioMode.KeepAspectRatio))
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.zoom = max(100, min(300, saved.get("zoom", 100)))
+        self.x_ratio = max(0, min(100, saved.get("x", 50)))
+        self.y_ratio = max(0, min(100, saved.get("y", 50)))
+        self.last_point = None
+
+    def image_rect(self):
+        scale = max(self.width() / self.image.width(), self.height() / self.image.height())
+        width = self.image.width() * scale * self.zoom / 100
+        height = self.image.height() * scale * self.zoom / 100
+        return QRectF((self.width() - width) * self.x_ratio / 100,
+                      (self.height() - height) * self.y_ratio / 100, width, height)
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(self.image_rect(), self.image, QRectF(self.image.rect()))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.last_point = event.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def mouseMoveEvent(self, event):
+        if self.last_point is None or not event.buttons() & Qt.MouseButton.LeftButton:
+            return
+        delta = event.position() - self.last_point
+        self.last_point = event.position()
+        rect = self.image_rect()
+        dx = rect.width() - self.width()
+        dy = rect.height() - self.height()
+        if dx > 0.01:
+            self.x_ratio = max(0, min(100, self.x_ratio - delta.x() * 100 / dx))
+        if dy > 0.01:
+            self.y_ratio = max(0, min(100, self.y_ratio - delta.y() * 100 / dy))
+        self.changed.emit()
+
+    def mouseReleaseEvent(self, event):
+        self.last_point = None
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def values(self):
+        return dict(zoom=self.zoom, x=self.x_ratio, y=self.y_ratio)
+
+
+class WallpaperEditor:
+    def __init__(self, desk):
+        self.desk = desk
+
+    def adjust_wallpaper(self, index, size):
+        prefix = "second_" if index else ""
+        path = Path(self.desk.state.get(prefix + "wallpaper") or self.desk.default_wallpaper)
+        if not path.is_file():
+            path = self.desk.default_wallpaper
+        image = QPixmap(str(path))
+        if image.isNull():
+            QMessageBox.warning(self, "调整布局", "无法读取壁纸，请重新选择图片。")
+            return
+        label = "副屏" if index else "主屏"
+        dialog = PanelDialog(self.desk, label + "壁纸布局")
+        preview = WallpaperPreview(image, size, self.desk.wallpaper_layout(prefix, path))
+        row = QHBoxLayout()
+        row.addWidget(preview, 0, Qt.AlignmentFlag.AlignCenter)
+        rail = QWidget()
+        rail.setObjectName("zoomRail")
+        rail.setFixedSize(34, 192)
+        rail.setStyleSheet("""
+            QWidget#zoomRail { background: #171616; border-radius: 17px; }
+            QPushButton { background: transparent; border: none; padding: 0; color: #e8dece; }
+            QPushButton:hover { color: #ef7836; }
+            QSlider { background: transparent; }
+            QSlider::groove:vertical { width: 6px; border: 1px solid #847e78;
+                border-radius: 4px; background: #242323; }
+            QSlider::add-page:vertical { background: #df692e; border-radius: 3px; }
+            QSlider::handle:vertical { height: 16px; margin: 0 -5px;
+                border-radius: 8px; background: #df692e; }
+        """)
+        column = QVBoxLayout(rail)
+        column.setContentsMargins(3, 6, 3, 6)
+        column.setSpacing(2)
+        zoom = QSlider(Qt.Orientation.Vertical)
+        zoom.setAccessibleName("壁纸缩放")
+        zoom.setRange(100, 300)
+        zoom.setValue(preview.zoom)
+
+        def step(amount):
+            zoom.setValue(zoom.value() + amount)
+
+        preview.wheel_zoom.connect(step)
+        for symbol, delta in (("+", 10), ("−", -10)):
+            button = QPushButton(symbol)
+            button.setAccessibleName("放大" if delta > 0 else "缩小")
+            button.setFixedSize(28, 24)
+            button.clicked.connect(lambda checked=False, amount=delta: step(amount))
+            column.addWidget(button)
+            if delta > 0:
+                column.addWidget(zoom, 1, Qt.AlignmentFlag.AlignHCenter)
+        row.addWidget(rail, 0, Qt.AlignmentFlag.AlignVCenter)
+        dialog.body.addLayout(row)
+        dialog.body.addWidget(QLabel("滚轮缩放 · 按住左键拖动壁纸"))
+
+        def refresh():
+            preview.zoom = zoom.value()
+            preview.update()
+            target = self.desk.second if index else self.desk
+            if target:
+                data = json.dumps(preview.values())
+                target.stage.page().runJavaScript(f"window.setWallpaperLayout?.({data})")
+
+        def reset():
+            preview.x_ratio = preview.y_ratio = 50
+            zoom.setValue(100)
+            refresh()
+
+        zoom.valueChanged.connect(refresh)
+        preview.changed.connect(refresh)
+        actions = QHBoxLayout()
+        for title, callback in (("恢复默认", reset), ("取消", dialog.reject), ("保存", dialog.accept)):
+            button = QPushButton(title)
+            button.clicked.connect(callback)
+            actions.addWidget(button)
+        dialog.body.addLayout(actions)
+        refresh()
+        if dialog.exec() == dialog.DialogCode.Accepted:
+            diagnostics.event("保存壁纸布局", f"{label} {preview.values()}")
+            self.desk.state[prefix + "wallpaper_layouts"][str(path.resolve())] = preview.values()
+            self.desk.save_scene()
+        else:
+            self.desk.update_stage()
+        dialog.deleteLater()
+
+
 class AudioSettings(PanelDialog):
     def __init__(self, desk, follow):
         super().__init__(desk, "设置")
         self.follow = follow
         self.program_icons = QFileIconProvider()
-        self.resize(466, 350)
-        self.enabled = QCheckBox("跟随有声书")
+        self.enabled = SettingSwitch("", self, "跟随有声书")
         self.enabled.setChecked(follow.config["enabled"])
         self.enabled.toggled.connect(lambda value: follow.configure(enabled=value))
-        self.body.addWidget(self.enabled)
+        top_row = QHBoxLayout()
+        from PySide6.QtWidgets import QButtonGroup
+        top_row.setSpacing(0)
+        self.tabs = QButtonGroup(self)
+        self.tabs.setExclusive(True)
+        for index, title in enumerate(("显示与布局", "其他")):
+            tab = QPushButton(title)
+            tab.setCheckable(True)
+            tab.setAutoDefault(False)
+            tab.setCursor(Qt.CursorShape.PointingHandCursor)
+            tab.setMinimumWidth(100)
+            tab.setStyleSheet("""
+                QPushButton { font-size:15px; font-weight:500; color:#f4ead9;
+                    background:#1d1d1c; border:0; border-radius:0;
+                    border-bottom:2px solid transparent; padding:7px 16px; }
+                QPushButton:checked { border-bottom:2px solid #df6931; }
+                QPushButton:hover { background:#302a24; }
+            """)
+            self.tabs.addButton(tab, index)
+            top_row.addWidget(tab)
+        self.tabs.button(0).setChecked(True)
+        top_row.addStretch()
+        self.diagnostics = QPushButton("检测运行")
+        self.diagnostics.clicked.connect(lambda: RuntimeDiagnostics(desk).exec())
+        top_row.addWidget(self.diagnostics)
+        self.body.addLayout(top_row)
+        self.display_page = QWidget()
+        self.screen_rows = QVBoxLayout(self.display_page)
+        self.screen_rows.setContentsMargins(0, 0, 0, 0)
+        self.body.addWidget(self.display_page)
+        self.desk = desk
+        self.screen_signature = None
+        self.fit_timer = QTimer(self)
+        self.fit_timer.setSingleShot(True)
+        self.fit_timer.timeout.connect(self.apply_dialog_size)
+        self.screen_timer = QTimer(self)
+        self.screen_timer.timeout.connect(self.refresh_screens)
+        self.screen_timer.start(750)
+        self.other_page = QWidget()
+        other = QVBoxLayout(self.other_page)
+        other.setContentsMargins(0, 4, 0, 4)
+        other.addWidget(self.enabled, 0, Qt.AlignmentFlag.AlignLeft)
+        self.body.addWidget(self.other_page)
+        self.other_page.hide()
+        self.tabs.idClicked.connect(self.select_tab)
+        self.audio_box = QWidget()
+        stack = QVBoxLayout(self.audio_box)
+        stack.setContentsMargins(0, 0, 0, 0)
+        other.addWidget(self.audio_box)
         form = QFormLayout()
-        self.device = QComboBox()
+        self.device = PanelCombo()
         self.device.currentIndexChanged.connect(self.select_device)
         form.addRow("输出设备", self.device)
-        self.program = QComboBox()
+        self.program = PanelCombo()
         self.program.currentIndexChanged.connect(self.select_program)
         form.addRow("监听程序", self.program)
-        self.mouth = QComboBox()
+        self.mouth = PanelCombo()
         stem = desk.current_stem()
         mouth_options.cache_clear()
         self.mouth.addItem("跟随默认动作", "")
@@ -185,7 +703,6 @@ class AudioSettings(PanelDialog):
         selected = follow.config["mouths"].get(stem, "")
         self.mouth.setCurrentIndex(max(0, self.mouth.findData(selected)))
         self.mouth.setEnabled(self.mouth.count() > 1)
-        self.mouth.setToolTip("选择网站「说话」栏对应的动作，嘴巴开合跟随音频" if self.mouth.count() > 1 else "当前造型尚无已下载的说话动作")
         def select_mouth(_):
             mouths = dict(follow.config["mouths"])
             mouths[stem] = self.mouth.currentData() or ""
@@ -193,7 +710,7 @@ class AudioSettings(PanelDialog):
             follow.send()
         self.mouth.currentIndexChanged.connect(select_mouth)
         form.addRow("说话动作", self.mouth)
-        self.expression = QComboBox()
+        self.expression = PanelCombo()
         expression_options.cache_clear()
         self.expression.addItem("跟随说话动作", "")
         for key, (label, _) in expression_options(stem, str(Path(__file__).parent / "assets" / "characters")).items():
@@ -201,7 +718,6 @@ class AudioSettings(PanelDialog):
         selected_face = follow.config["expressions"].get(stem, "")
         self.expression.setCurrentIndex(max(0, self.expression.findData(selected_face)))
         self.expression.setEnabled(self.expression.count() > 1)
-        self.expression.setToolTip("选择阅读时的眼睛、眉毛等表情" if self.expression.count() > 1 else "当前造型暂无可用的表情资源")
         def select_expression(_):
             expressions = dict(follow.config["expressions"])
             expressions[stem] = self.expression.currentData() or ""
@@ -209,7 +725,7 @@ class AudioSettings(PanelDialog):
             follow.send()
         self.expression.currentIndexChanged.connect(select_expression)
         form.addRow("说话表情", self.expression)
-        self.body.addLayout(form)
+        stack.addLayout(form)
 
         row = QHBoxLayout()
         self.meter = QProgressBar()
@@ -224,19 +740,89 @@ class AudioSettings(PanelDialog):
         refresh = QPushButton("刷新")
         refresh.clicked.connect(self.reload)
         row.addWidget(refresh)
-        self.body.addLayout(row)
+        stack.addLayout(row)
         self.status = QLabel()
         self.status.setObjectName("panelStatus")
         self.status.setWordWrap(True)
-        self.body.addWidget(self.status)
+        stack.addWidget(self.status)
         self.follow.level_changed.connect(self.update_meter)
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self.reload)
-        self.refresh_timer.start(1500)
-        self.reload()
+        self.enabled.toggled.connect(self.show_audio)
+        self.refresh_screens()
+        self.show_audio(self.enabled.isChecked())
+
+    def select_tab(self, index):
+        self.display_page.setVisible(index == 0)
+        self.other_page.setVisible(index == 1)
+        self.show_audio(self.enabled.isChecked())
+
+    def refresh_screens(self):
+        from math import gcd
+        primary = QApplication.primaryScreen()
+        screens = [primary] + [s for s in QApplication.screens() if s != primary] if primary else []
+        signature = [(s.name(), s.geometry().size(), s.devicePixelRatio()) for s in screens[:2]]
+        if self.screen_signature == signature:
+            return
+        self.screen_signature = signature
+        while self.screen_rows.count():
+            row = self.screen_rows.takeAt(0).widget()
+            row.hide()
+            row.deleteLater()
+        self.backgrounds = []
+        for i, (_, size, scale) in enumerate(signature):
+            row = QWidget()
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(0, 3, 0, 3)
+            w, h = round(size.width()*scale), round(size.height()*scale)
+            factor = gcd(w, h) or 1
+            label = "副屏" if i else "主屏"
+            layout.addWidget(QLabel(f"{label}    {w} × {h}    {w//factor}:{h//factor}"))
+            key = "second_show_wallpaper" if i else "show_wallpaper"
+            switch = SettingSwitch(label, row)
+            switch.setChecked(bool(self.desk.state.get(key, True)))
+            switch.toggled.connect(lambda on, k=key: self.desk.display_option(k, on))
+            adjust = LayoutButton()
+            adjust.setFixedSize(30, 30)
+            adjust.setCursor(Qt.CursorShape.PointingHandCursor)
+            adjust.setAccessibleName(label + "壁纸调整布局")
+            adjust.setEnabled(switch.isChecked())
+            switch.toggled.connect(adjust.setEnabled)
+            adjust.clicked.connect(lambda checked=False, index=i, dimensions=size:
+                                   WallpaperEditor(self.desk).adjust_wallpaper(index, dimensions))
+            layout.addWidget(adjust)
+            layout.addStretch()
+            self.backgrounds.append(switch)
+            layout.addWidget(switch)
+            self.screen_rows.addWidget(row)
+        self.fit_dialog()
+
+    def fit_dialog(self):
+        self.apply_dialog_size()
+        # Recheck after Qt has propagated the child visibility changes.
+        self.fit_timer.start(0)
+
+    def apply_dialog_size(self):
+        for widget in (self.audio_box, self.other_page, self.display_page):
+            widget.layout().invalidate()
+            widget.layout().activate()
+            widget.updateGeometry()
+        self.body.invalidate()
+        self.layout().invalidate()
+        self.layout().activate()
+        self.resize(max(466, self.sizeHint().width()), self.sizeHint().height())
+
+    def show_audio(self, enabled):
+        self.audio_box.setVisible(enabled)
+        if enabled and self.tabs.checkedId() == 1:
+            self.reload()
+            self.refresh_timer.start(1500)
+        else:
+            self.refresh_timer.stop()
+        self.fit_dialog()
 
     def populate(self, combo, items, current, *, icons=False):
-        old = [(combo.itemText(i), combo.itemData(i), combo.itemData(i, Qt.ItemDataRole.ToolTipRole))
+        old = [(combo.itemText(i), combo.itemData(i), combo.itemData(i, Qt.ItemDataRole.UserRole + 1))
                for i in range(combo.count())]
         if old == items and combo.currentData() == current:
             return
@@ -247,7 +833,7 @@ class AudioSettings(PanelDialog):
                 combo.addItem(label, key)
                 if detail:
                     index = combo.count() - 1
-                    combo.setItemData(index, detail, Qt.ItemDataRole.ToolTipRole)
+                    combo.setItemData(index, detail, Qt.ItemDataRole.UserRole + 1)
                     if icons:
                         combo.setItemIcon(index, self.program_icons.icon(QFileInfo(detail)))
             combo.setCurrentIndex(max(0, combo.findData(current)))

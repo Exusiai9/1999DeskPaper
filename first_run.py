@@ -34,25 +34,23 @@ QLabel#panelTitle {
 }
 QLabel#panelStatus { color: #edc4a0; background: transparent; }
 QPushButton, QLineEdit {
-    background: #282522;
-    border: 1px solid #675143;
-    border-radius: 3px;
-    padding: 6px 10px;
+    background: #1d1d1c;
+    color: #ede5d8;
+    border: 1px solid #814323;
+    border-radius: 6px;
+    padding: 7px 12px;
     min-height: 21px;
+    font-size: 15px;
+    font-weight: 600;
 }
+QComboBox::drop-down { border: 0; background: transparent; width: 18px; }
+QLineEdit { font-weight: 500; selection-background-color: #854323; }
+QPushButton:pressed { background: #412a1e; border-color: #df6931; }
 QPushButton:hover, QLineEdit:focus {
     border-color: #df6931;
     background: #332721;
 }
-QPushButton:disabled { color: #88796c; border-color: #4d4138; }
-QPushButton#primary {
-    background: #b65c36;
-    border: 1px solid #b65c36;
-    color: #fdf3e6;
-    font-weight: bold;
-}
-QPushButton#primary:hover { background: #d0693c; border-color: #d0693c; }
-QPushButton#primary:disabled { background: #4a3a30; border-color: #4a3a30; color: #88796c; }
+QPushButton:disabled { color: #ab9e90; border-color: #814323; background: #1d1d1c; }
 QScrollArea { border: 0; background: transparent; }
 QWidget#scrollBody { background: transparent; }
 QToolButton#characterCard {
@@ -152,7 +150,7 @@ class CharacterCard(QToolButton):
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedSize(98, 122)
-        self.setToolTip(name)
+        self.setAccessibleName(name)
 
         inner = QWidget()
         inner.setObjectName("cardBody")

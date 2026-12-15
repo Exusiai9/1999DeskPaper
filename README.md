@@ -1,10 +1,14 @@
-# 1999DeskPaper
+# 1999DeskPaper v0.1.2
 
 Windows 互动壁纸工具。支持本地壁纸、角色动画、点击语音和跟随所选程序的音量驱动口型。
 
+## 覆盖更新
+
+从托盘退出程序，备份原目录和 %LOCALAPPDATA%\1999Desk。将 1999DeskPaper-v0.1.2-update.zip 解压到原 launch.bat 所在目录，选择替换同名文件，再双击 launch.bat。无需卸载或逐版更新。请勿运行旧版卸载脚本。
+
 ## 安装和启动
 
-1. 解压zip文件到文档等可写目录。
+1. 解压 1999DeskPaper-v0.1.2.zip 到文档等可写目录。
 2. 双击 `launch.bat`。第一次可能弹出「打开文件 - 安全警告」（提示无法验证发布者），点「运行」即可——程序会顺手清除这些文件的「来自网络」标记，之后不再提示。首次会联网安装依赖。缺少 Python 时，按提示输入 `Y`，由 Windows 包管理器安装。
 
 启动后，从右上角打开「壁纸」或「人物」。第一次启动时，程序会自动下载角色渲染运行库（下表的四个脚本，约 1.4 MB），随后弹出「选择你的第一个角色」，从网站列表中挑一个即可开始下载。
@@ -32,7 +36,7 @@ Windows 互动壁纸工具。支持本地壁纸、角色动画、点击语音和
 
 ## 公开仓库包含什么
 
-公开仓库提交程序源码、安装脚本、依赖清单、说明和程序图标。`.gitignore` 会排除第三方运行库、模型、贴图、语音、壁纸、字体和资源缓存。发布前用 `git status --short` 检查待提交文件，已有 Git 历史时也要检查已跟踪文件与历史对象。源码和第三方素材说明见 [原项目许可说明](assets/license.txt)。
+公开仓库提交程序源码、安装脚本、依赖清单、说明、程序图标、默认壁纸和语音情绪表。`.gitignore` 会排除第三方运行库、模型、贴图、语音、其他壁纸、字体和资源缓存。发布前用 `git status --short` 检查待提交文件，已有 Git 历史时也要检查已跟踪文件与历史对象。源码和第三方素材说明见 [原项目许可说明](assets/license.txt)。
 
-游戏素材和第三方脚本有各自的权利人和条款。当前发布清单排除这些文件。Live2D Core 与 Spine 的运行和分发条件分别见 [Live2D 官方 Core 说明](https://docs.live2d.com/en/cubism-sdk-manual/cubism-core/) 和 [Spine Editor 及 Runtimes 许可](https://esotericsoftware.com/spine-editor-license)。
+游戏素材和第三方脚本有各自的权利人和条款。Live2D Core 与 Spine 的运行和分发条件分别见 [Live2D 官方 Core 说明](https://docs.live2d.com/en/cubism-sdk-manual/cubism-core/) 和 [Spine Editor 及 Runtimes 许可](https://esotericsoftware.com/spine-editor-license)。
 

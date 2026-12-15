@@ -3,14 +3,15 @@ from ctypes import wintypes as W
 import json
 import os
 from pathlib import Path
+import desk_diagnostics as diagnostics
 import sys
 import winreg
 
-from PySide6.QtCore import QByteArray, QEvent, QPoint, QSize, Qt, QStandardPaths, QThread, QTimer, QUrl, Slot
+from PySide6.QtCore import QByteArray, QElapsedTimer, QEvent, QPoint, QSize, Qt, QStandardPaths, QThread, QTimer, QUrl, Slot
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtGui import QCursor, QFontDatabase, QIcon, QPainter, QPainterPath, QPixmap
 
-from library import PanelDialog, ResourceLibrary, submit
+from library import PanelDialog, ResourceLibrary, submit, PanelCombo
 from audio_settings import AudioFollow, AudioSettings, mouth_options, expression_options
 import uttu
 import voice
@@ -19,7 +20,7 @@ import first_run
 from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QMenu,
+    QComboBox, QApplication, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QMenu,
     QMessageBox, QProgressBar, QPushButton, QScrollArea, QSpinBox, QStyle,
     QSystemTrayIcon, QVBoxLayout, QWidget,
 )
@@ -35,6 +36,7 @@ BACKGROUND_SPOTS = (
     ROOT,
     ASSETS,
     ASSETS / "backgrounds",
+    ASSETS / "backgrounds" / "backgrounds" / "1_0",
     ASSETS / "backgrounds" / "1_0",
 )
 
@@ -159,18 +161,24 @@ QLabel#panelTitle {
 QLabel#panelCount { color: #b6a692; }
 QLabel#panelStatus { color: #edc4a0; }
 QPushButton, QComboBox, QLineEdit, QSpinBox {
-    background: #282522;
-    border: 1px solid #675143;
-    border-radius: 3px;
-    padding: 6px 10px;
+    background: #1d1d1c;
+    color: #ede5d8;
+    border: 1px solid #814323;
+    border-radius: 6px;
+    padding: 7px 12px;
     min-height: 21px;
+    font-size: 15px;
+    font-weight: 600;
 }
+QComboBox::drop-down { border: 0; background: transparent; width: 18px; }
+QLineEdit { font-weight: 500; selection-background-color: #854323; }
+QPushButton:pressed { background: #412a1e; border-color: #df6931; }
 QPushButton:hover, QComboBox:hover, QLineEdit:focus, QSpinBox:focus,
 QToolButton#resourceCard:hover {
     border-color: #df6931;
     background: #332721;
 }
-QPushButton:disabled { color: #88796c; border-color: #4d4138; }
+QPushButton:disabled { color: #ab9e90; border-color: #814323; background: #1d1d1c; }
 QSpinBox::up-button, QSpinBox::down-button { width: 19px; border-left: 1px solid #514137; }
 QSpinBox::up-button:hover, QSpinBox::down-button:hover { background: #593724; }
 QSpinBox::up-arrow { image: url("__POPUP_UI__/spin-up.svg"); width: 10px; height: 8px; }
@@ -190,9 +198,9 @@ QComboBox QAbstractItemView {
     border: 1px solid #675143;
 }
 QToolButton#resourceCard {
-    background: #242220;
-    border: 1px solid #665345;
-    border-radius: 3px;
+    background: #1d1d1c;
+    border: 1px solid #814323;
+    border-radius: 6px;
     padding: 5px;
 }
 QToolButton#resourceCard:checked {
@@ -232,31 +240,28 @@ ICON_PATHS = {
 }
 
 
-def pin_below_other_apps(window):
-    """Keep a tool window out of the taskbar while dropping it off the topmost
-    band. Qt.Tool gives us the no-taskbar behaviour but also makes Windows treat
-    a parentless tool window as always-on-top, which let the toolbar hover over
-    other applications and swallow their clicks."""
-    try:
-        import ctypes
-
-        user32 = ctypes.windll.user32
-        GWL_EXSTYLE = -20
-        WS_EX_TOOLWINDOW = 0x00000080
-        WS_EX_APPWINDOW = 0x00040000
-        HWND_NOTOPMOST = -2
-        SWP_NOSIZE = 0x0001
-        SWP_NOMOVE = 0x0002
-        SWP_NOACTIVATE = 0x0010
-
-        hwnd = int(window.winId())
-        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-        style = (style | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
-        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
-        user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
-                            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)
-    except Exception:
-        pass
+def pin_above_desktop(menu):
+    """Place the non-activating toolbar immediately above Explorer's icon layer."""
+    user = C.WinDLL("user32")
+    user.FindWindowExW.argtypes = (W.HWND, W.HWND, W.LPCWSTR, W.LPCWSTR)
+    user.FindWindowExW.restype = W.HWND
+    user.GetWindow.argtypes = (W.HWND, W.UINT)
+    user.GetWindow.restype = W.HWND
+    user.SetWindowPos.argtypes = (W.HWND, W.HWND, C.c_int, C.c_int, C.c_int, C.c_int, W.UINT)
+    hwnd = int(menu.winId())
+    for kind in ("Progman", "WorkerW"):
+        host = None
+        while True:
+            host = user.FindWindowExW(None, host, kind, None)
+            if not host:
+                break
+            if not user.FindWindowExW(host, None, "SHELLDLL_DefView", None):
+                continue
+            above = user.GetWindow(host, 3)  # GW_HWNDPREV
+            if above != hwnd:
+                # Preserve size, position, activation and owner order.
+                user.SetWindowPos(hwnd, above, 0, 0, 0, 0, 0x0013 | 0x0200)
+            return
 
 
 def menu_icon(name):
@@ -274,7 +279,6 @@ def menu_button(icon, label):
     button.setFixedSize(42, 42)
     icon_size = 18 if icon == "settings" else 22
     button.setIconSize(QSize(icon_size, icon_size))
-    button.setToolTip(label)
     button.setAccessibleName(label)
     return button
 
@@ -306,7 +310,6 @@ class DragSpinBox(QSpinBox):
         self.drag_origin = None
         self.dragging = False
         self.lineEdit().installEventFilter(self)
-        self.setToolTip("在数值框内按住左键，左右拖动调整；也可以直接输入。")
 
     def eventFilter(self, watched, event):
         if watched is self.lineEdit():
@@ -377,7 +380,16 @@ def acquire_single_instance(name="1999Desk.SingleInstance"):
     return None, None
 
 
-def desktop_host():
+def current_virtual_desktop():
+    key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as desktops:
+            return winreg.QueryValueEx(desktops, "CurrentVirtualDesktop")[0]
+    except OSError:
+        return None
+
+
+def desktop_host(*, create=True):
     user = C.WinDLL("user32", use_last_error=True)
     user.FindWindowW.argtypes = (W.LPCWSTR, W.LPCWSTR)
     user.FindWindowW.restype = W.HWND
@@ -389,7 +401,8 @@ def desktop_host():
     progman = user.FindWindowW("Progman", None)
     if not progman:
         return None
-    user.SendMessageTimeoutW(progman, 0x052C, 0, 0, 2, 1000, None)
+    if create:
+        user.SendMessageTimeoutW(progman, 0x052C, 0, 0, 2, 1000, None)
     if user.FindWindowExW(progman, None, "SHELLDLL_DefView", None):
         child = user.FindWindowExW(progman, None, "WorkerW", None)
         if child:
@@ -403,8 +416,8 @@ def desktop_host():
             return user.FindWindowExW(None, window, "WorkerW", None)
 
 
-def attach_to_desktop(widget, geometry):
-    host = desktop_host()
+def attach_to_desktop(widget, geometry, host=None):
+    host = host or desktop_host()
     if not host:
         return False
     user = C.WinDLL("user32", use_last_error=True)
@@ -506,7 +519,174 @@ class DesktopClicks:
         if (press is not None and self.desk.stage.rect().contains(point)
                 and (point - press).manhattanLength() <= QApplication.startDragDistance()
                 and self.accepts_pointer()):
+            owner = getattr(self.desk, "owner", self.desk)
+            if owner.menu_hidden_by_hold:
+                diagnostics.event("桌面单击恢复菜单")
+                owner.show_menu()
+                return
             self.desk.interact_at(point.x(), point.y())
+
+
+def desktop_picture(screen):
+    """Read Windows' per-monitor wallpaper without modifying desktop settings."""
+    from desktop_audio import guid, Interface, ole, PTR, OUT
+    clsid = guid("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD")
+    iid = guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B")
+    pointer = PTR()
+    if ole.CoCreateInstance(C.byref(clsid), None, 23, C.byref(iid), C.byref(pointer)) < 0:
+        return ""
+    api = Interface(pointer)
+    def text_at(index, kind, arg):
+        out = PTR()
+        try:
+            if api.call(index, (kind, OUT), arg, C.byref(out)) >= 0 and out:
+                return C.wstring_at(out)
+            return ""
+        finally:
+            if out:
+                ole.CoTaskMemFree(out)
+    try:
+        g = screen.geometry()
+        for index in range(api.scalar(6, W.UINT)):
+            name = text_at(5, W.UINT, index)
+            rect = W.RECT()
+            if name and api.call(7, (W.LPCWSTR, C.POINTER(W.RECT)), name, C.byref(rect)) == 0:
+                if (rect.left, rect.top) == (g.x(), g.y()):
+                    path = text_at(4, W.LPCWSTR, name)
+                    return QUrl.fromLocalFile(path).toString() if path and Path(path).is_file() else ""
+        return ""
+    except OSError:
+        return ""
+    finally:
+        api.call(2, result=W.ULONG)
+
+
+def windows_background(screen):
+    color = C.windll.user32.GetSysColor(1)
+    rgb = [color >> shift & 255 for shift in (0, 8, 16)]
+    url = desktop_picture(screen)
+    if not url and screen == QApplication.primaryScreen():
+        path = C.create_unicode_buffer(32768)
+        if C.windll.user32.SystemParametersInfoW(0x0073, len(path), path, 0):
+            if path.value and Path(path.value).is_file():
+                url = QUrl.fromLocalFile(path.value).toString()
+    return {"url": url, "color": "rgb(%d,%d,%d)" % tuple(rgb)}
+
+
+def position_hosted(window, screen, *, restore=False):
+    # Windows uses physical client coordinates after SetParent, Qt uses logical sizes.
+    user = C.WinDLL("user32")
+    user.GetParent.argtypes = (W.HWND,)
+    user.GetParent.restype = W.HWND
+    user.ScreenToClient.argtypes = (W.HWND, C.POINTER(W.POINT))
+    user.SetWindowPos.argtypes = (W.HWND, W.HWND, C.c_int, C.c_int, C.c_int, C.c_int, W.UINT)
+    hwnd = int(window.winId())
+    host = user.GetParent(hwnd)
+    g = screen.geometry()
+    corner = W.POINT(g.x(), g.y())
+    if host and user.ScreenToClient(host, C.byref(corner)):
+        scale = screen.devicePixelRatio()
+        # Restore the child above the host background without activating it.
+        flags = 0x0050 if restore else 0x0014
+        user.SetWindowPos(hwnd, None, corner.x, corner.y,
+                          round(g.width()*scale), round(g.height()*scale), flags)
+
+
+class CharacterOverlay(QWidget):
+    def __init__(self, screen, owner):
+        from PySide6.QtGui import QColor
+        super().__init__()
+        self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                            | Qt.WindowType.WindowStaysOnTopHint
+                            | Qt.WindowType.WindowTransparentForInput
+                            | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.view = QWebEngineView(self)
+        self.view.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
+        self.view.page().setBackgroundColor(QColor(0, 0, 0, 0))
+        self.view.settings().setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
+        self.setScreen(screen)
+        self.setGeometry(screen.geometry())
+        self.ready = False
+        self.active = False
+        self.owner = owner
+        self.setWindowOpacity(0)
+        self.view.loadFinished.connect(self.loaded)
+        url = QUrl.fromLocalFile(str(ROOT / "stage.html"))
+        url.setQuery("overlay=1")
+        self.view.setUrl(url)
+
+    def resizeEvent(self, event):
+        self.view.setGeometry(self.rect())
+        super().resizeEvent(event)
+
+    def paintEvent(self, event):
+        # Replace stale alpha in the backing store before painting the web view.
+        with QPainter(self) as painter:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+            painter.fillRect(event.rect(), Qt.GlobalColor.transparent)
+
+    def loaded(self, ok):
+        self.ready = ok
+        diagnostics.event("置顶页面就绪" if ok else "置顶页面加载失败")
+        if ok:
+            self.owner.update_stage()
+
+
+def character_view(window):
+    overlay = getattr(window, "character_overlay", None)
+    return overlay.view if overlay and overlay.active else window.stage
+
+
+def remove_overlay(window):
+    overlay = getattr(window, "character_overlay", None)
+    if overlay:
+        window.character_overlay = None
+        overlay.hide()
+        overlay.deleteLater()
+
+
+class SecondDesktop(QWidget):
+    def __init__(self, owner, screen):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool)
+        self.owner = owner
+        self.desktop_screen = screen
+        self.setScreen(screen)
+        self.setGeometry(screen.geometry())
+        self.stage = QWebEngineView(self)
+        self.stage.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.stage.settings().setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
+        self.ready = False
+        self.problem = "加载中"
+        self.attached = attach_to_desktop(self, screen.geometry())
+        if not self.attached:
+            self.problem = "桌面挂载失败"
+            return
+        self.stage.loadFinished.connect(self.loaded)
+        self.stage.renderProcessTerminated.connect(self.terminated)
+        self.stage.setUrl(QUrl.fromLocalFile(str(ROOT / "stage.html")))
+        self.show()
+        position_hosted(self, screen)
+        self.click_input = DesktopClicks(self)
+
+    def loaded(self, ok):
+        self.ready = ok
+        self.problem = "" if ok else "页面加载失败"
+        if ok and self.owner.second is self:
+            self.owner.last_audio_mouth = None
+            self.owner.update_stage()
+
+    def terminated(self, status, code):
+        self.ready = False
+        self.problem = f"渲染进程终止 {status.name} {code}"
+
+    def resizeEvent(self, event):
+        self.stage.setGeometry(self.rect())
+        super().resizeEvent(event)
+
+    def interact_at(self, x, y):
+        self.owner.interact_at(x, y, self.stage)
 
 
 class Desk(QWidget):
@@ -519,6 +699,8 @@ class Desk(QWidget):
 
     def __init__(self, preview):
         super().__init__()
+        self.second = None
+        self.edit_secondary = False
         self.desktop_screen = QApplication.primaryScreen()
         self.screen_area = self.desktop_screen.geometry()
         self.variant_request = None
@@ -539,6 +721,12 @@ class Desk(QWidget):
         except (ValueError, OSError):
             self.state = {}
 
+        try:
+            uttu.migrate_wallpapers(self.backgrounds, self.state)
+        except OSError:
+            import logging
+            logging.exception("迁移壁纸目录失败")
+        self.default_wallpaper = find_default_background()
         # Pin the bundled background as the starting wallpaper so a first run
         # does not come up with an empty stage.
         fallback_background = find_default_background()
@@ -555,13 +743,14 @@ class Desk(QWidget):
         self.stage = QWebEngineView(self)
         self.stage.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.stage.settings().setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
+        self.stage_problem = ""
+        self.stage.loadFinished.connect(self.record_stage_load)
+        self.stage.renderProcessTerminated.connect(self.record_stage_exit)
         self.stage.loadFinished.connect(self.update_stage)
         self.stage.setUrl(QUrl.fromLocalFile(str(ROOT / "stage.html")))
-        # Top-level Tool window, as before. Parenting it to the stage turned it
-        # into a 54x54 child widget hidden under the web view, so it must stay
-        # parentless. pin_below_other_apps() drops it off the topmost band once
-        # it is shown, which is what made it hover over other applications.
-        self.menu = QWidget(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        self.menu = QWidget(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                            | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.menu.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.menu.setObjectName("desktopSettings")
         self.menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.menu.setStyleSheet(STYLE)
@@ -583,6 +772,14 @@ class Desk(QWidget):
             button.hide()
             self.actions.append(button)
         self.toggle = menu_button("open", "展开设置")
+        self.menu_hidden_by_hold = False
+        self.hold_elapsed = QElapsedTimer()
+        self.hold_timer = QTimer(self)
+        self.hold_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.hold_timer.setSingleShot(True)
+        self.hold_timer.timeout.connect(self.update_menu_hold)
+        self.toggle.pressed.connect(self.start_menu_hold)
+        self.toggle.released.connect(self.cancel_menu_hold)
         self.toggle.clicked.connect(self.toggle_menu)
         bar.addWidget(self.toggle)
         layout.addLayout(bar)
@@ -639,8 +836,30 @@ class Desk(QWidget):
             self.resize(1100, 650)
         self.show()
         self.show_menu()
-        self.desktop_screen.availableGeometryChanged.connect(self.update_stage)
+        self.layout_timer = QTimer(self)
+        self.layout_timer.setSingleShot(True)
+        self.layout_timer.setInterval(300)
+        self.layout_timer.timeout.connect(self.sync_screens)
+        self.system_timer = QTimer(self)
+        self.system_timer.timeout.connect(self.refresh_system_background)
+        self.system_timer.start(15000)
+        if self.attached:
+            self.desktop_id = current_virtual_desktop()
+            self.host_timer = QTimer(self)
+            self.host_timer.timeout.connect(self.check_desktop_host)
+            self.host_timer.start(1000)
+        app = QApplication.instance()
+        app.screenAdded.connect(self.watch_screen)
+        app.screenRemoved.connect(self.queue_layout)
+        app.primaryScreenChanged.connect(self.queue_layout)
+        for screen in app.screens():
+            self.watch_screen(screen)
         self.click_input = DesktopClicks(self)
+        if self.attached:
+            self.menu_layer_timer = QTimer(self)
+            self.menu_layer_timer.timeout.connect(self.sync_menu_layer)
+            self.menu_layer_timer.start(350)
+            app.focusWindowChanged.connect(self.sync_menu_layer)
         preferences = self.state.get("desktop_audio")
         self.audio_follow = AudioFollow(self, preferences if isinstance(preferences, dict) else {})
         self.audio_follow.level_changed.connect(self.send_audio_level)
@@ -672,17 +891,51 @@ class Desk(QWidget):
             self.tray.showMessage("1999Desk", "无法更新开机自启动，请重试。")
         self.refresh_startup_action()
 
+    def start_menu_hold(self):
+        self.hold_elapsed.start()
+        self.hold_timer.start(180)
+
+    def cancel_menu_hold(self):
+        self.hold_timer.stop()
+        self.toggle.setText("")
+        self.toggle.setIcon(menu_icon("open" if self.actions[0].isHidden() else "close"))
+
+    def update_menu_hold(self):
+        if not self.toggle.isDown():
+            self.cancel_menu_hold()
+            return
+        elapsed = self.hold_elapsed.elapsed()
+        if elapsed < 3000:
+            self.toggle.setIcon(QIcon())
+            self.toggle.setText(str(3 - elapsed // 1000))
+            self.hold_timer.start(1000 - elapsed % 1000)
+            return
+        self.toggle.setDown(False)
+        self.cancel_menu_hold()
+        diagnostics.event("菜单长按隐藏")
+        self.menu_hidden_by_hold = True
+        # Ignore the release of this hold on both desktop click monitors.
+        for window in (self, self.second):
+            if window and hasattr(window, "click_input"):
+                window.click_input.press = None
+                window.click_input.was_down = True
+        self.menu.hide()
+
     def show_menu(self):
+        self.menu_hidden_by_hold = False
         self.menu.show()
         self.position_menu()
+
+    def sync_menu_layer(self, *_):
+        if self.attached and self.menu.isVisible():
+            pin_above_desktop(self.menu)
 
     def position_menu(self):
         self.menu.layout().activate()
         self.menu.adjustSize()
         area = QApplication.primaryScreen().availableGeometry()
         self.menu.move(area.right() - self.menu.width() - 18, area.top() + 18)
-        # Re-assert after moving: a move can put the window back on top.
-        pin_below_other_apps(self.menu)
+        self.sync_menu_layer()
 
     def toggle_menu(self):
         expanding = self.actions[0].isHidden()
@@ -691,21 +944,177 @@ class Desk(QWidget):
         if not expanding:
             self.drawer.hide()
         self.toggle.setIcon(menu_icon("close" if expanding else "open"))
-        self.toggle.setToolTip("收起设置" if expanding else "展开设置")
         self.toggle.setAccessibleName("收起设置" if expanding else "展开设置")
         self.position_menu()
 
+    def check_desktop_host(self):
+        desktop_id = current_virtual_desktop()
+        switched = desktop_id is not None and desktop_id != self.desktop_id
+        user = C.WinDLL("user32")
+        user.GetParent.argtypes = (W.HWND,)
+        user.GetParent.restype = W.HWND
+        user.IsWindowVisible.argtypes = (W.HWND,)
+        host = desktop_host(create=False)
+        if not host or not user.IsWindowVisible(host):
+            return
+        restored = False
+        for window in (self, self.second):
+            if not window or not window.attached or window.desktop_screen not in QApplication.screens():
+                continue
+            hwnd = int(window.winId())
+            if user.GetParent(hwnd) != host:
+                if not attach_to_desktop(window, window.desktop_screen.geometry(), host):
+                    diagnostics.event("桌面重新挂载失败", "主屏" if window is self else "副屏")
+                    continue
+            elif not switched and user.IsWindowVisible(hwnd) and window.isVisible():
+                continue
+            window.show()
+            position_hosted(window, window.desktop_screen, restore=True)
+            window.stage.show()
+            window.stage.page().setVisible(True)
+            window.stage.update()
+            restored = True
+        if desktop_id is not None:
+            self.desktop_id = desktop_id
+        if switched:
+            diagnostics.event("虚拟桌面切换")
+        if restored:
+            diagnostics.event("桌面窗口恢复")
+            self.update_stage()
+            QTimer.singleShot(500, self, self.sync_screens)
+
+    def refresh_system_background(self):
+        for window, key in ((self, "show_wallpaper"), (self.second, "second_show_wallpaper")):
+            if window and not self.state.get(key, True) and window.desktop_screen in QApplication.screens():
+                background = windows_background(window.desktop_screen)
+                window.stage.page().runJavaScript("window.setSystemBackground?.(" + json.dumps(background) + ")")
+
+    def queue_layout(self, *_):
+        self.layout_timer.start()
+
+    def watch_screen(self, screen):
+        screen.geometryChanged.connect(self.queue_layout)
+        screen.availableGeometryChanged.connect(self.queue_layout)
+        screen.logicalDotsPerInchChanged.connect(self.queue_layout)
+        self.queue_layout()
+
+    def sync_screens(self):
+        primary = QApplication.primaryScreen()
+        if not primary or not self.attached:
+            return
+        self.desktop_screen = primary
+        self.screen_area = primary.geometry()
+        position_hosted(self, primary)
+        self.position_menu()
+        target = next((s for s in QApplication.screens() if s != primary), None)
+        if target and "second_wallpaper" not in self.state:
+            self.state["second_wallpaper"] = self.state.get("wallpaper", "")
+        if self.second and (self.second.desktop_screen is not target or not self.second.attached):
+            old, self.second = self.second, None
+            if hasattr(old, "click_input"):
+                old.click_input.timer.stop()
+            remove_overlay(old)
+            old.hide()
+            old.deleteLater()
+        if target:
+            if not self.second:
+                self.second = SecondDesktop(self, target)
+            elif self.second.attached:
+                position_hosted(self.second, target)
+        self.update_stage()
+
+    def present_scene(self, window, scene):
+        window.last_scene = scene
+        window.scene_revision = getattr(window, "scene_revision", 0) + 1
+        revision = window.scene_revision
+        overlay = getattr(window, "character_overlay", None)
+        pin = self.state.get("character_topmost") and scene.get("model")
+        if pin and not overlay:
+            overlay = CharacterOverlay(window.desktop_screen, self)
+            window.character_overlay = overlay
+            overlay.show()
+
+        def send(view, data):
+            view.page().runJavaScript("window.setScene?.(" + json.dumps(data) + ")")
+
+        background = dict(scene, characterHidden=True)
+        background.pop("model", None)
+        if pin and overlay.ready:
+            overlay.setGeometry(window.desktop_screen.geometry())
+            send(overlay.view, dict(scene, overlayOnly=True))
+            if overlay.active:
+                send(window.stage, background)
+                return
+            send(window.stage, scene)
+        else:
+            send(window.stage, scene)
+            if not overlay or pin:
+                return
+            if not overlay.active or not scene.get("model"):
+                remove_overlay(window)
+                return
+
+        # Keep the previous character visible until the replacement has painted.
+        destination = overlay.view if pin else window.stage
+        def current():
+            return (window.scene_revision == revision
+                    and getattr(window, "character_overlay", None) is overlay)
+
+        def check_frame(attempt=0):
+            if not current():
+                return
+            def complete(rendered):
+                if not current():
+                    return
+                if rendered:
+                    if pin:
+                        diagnostics.event("置顶接管成功", "主屏" if window is self else "副屏")
+                        overlay.active = True
+                        overlay.setWindowOpacity(1)
+                        send(window.stage, background)
+                    else:
+                        diagnostics.event("取消置顶交接完成", "主屏" if window is self else "副屏")
+                        remove_overlay(window)
+                    self.last_audio_mouth = None
+                    self.audio_follow.send()
+                elif attempt < 100:
+                    QTimer.singleShot(100, self, lambda: check_frame(attempt + 1))
+                else:
+                    diagnostics.event("人物交接超时", "置顶" if pin else "返回桌面")
+                    remove_overlay(window)
+            destination.page().runJavaScript(
+                "window.paintedModel === " + json.dumps(scene["model"]), complete)
+        check_frame()
+
+    def wallpaper_layout(self, prefix, path):
+        layouts = self.state.setdefault(prefix + "wallpaper_layouts", {})
+        legacy = self.state.pop(prefix + "wallpaper_layout", None)
+        if legacy:
+            selected = self.state.get(prefix + "wallpaper") or self.default_wallpaper
+            layouts.setdefault(str(Path(selected).resolve()), legacy)
+        return layouts.get(str(path.resolve()), {})
+
+    def display_option(self, key, value):
+        diagnostics.event("显示设置变更", f"{key}={value}")
+        self.state[key] = value
+        self.save_scene()
+
     def save_scene(self):
         temporary = self.state_file.with_suffix(".tmp")
-        temporary.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
-        temporary.replace(self.state_file)
+        try:
+            temporary.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
+            temporary.replace(self.state_file)
+        except OSError as error:
+            diagnostics.failed("配置保存失败", error)
+            raise
         self.update_stage()
 
     @Slot()
     @Slot(bool)
     def update_stage(self, ready=True):
-        if not ready:
+        if not ready or not QApplication.primaryScreen():
             return
+        self.desktop_screen = QApplication.primaryScreen()
         fallback_background = find_default_background()
         background = Path(self.state.get("wallpaper") or fallback_background)
         if not background.is_file():
@@ -716,12 +1125,16 @@ class Desk(QWidget):
         ) if self.attached else 0
         scene = {
             "wallpaper": QUrl.fromLocalFile(str(background)).toString() if background.is_file() else "",
+            "fallbackWallpaper": QUrl.fromLocalFile(str(fallback_background)).toString()
+            if fallback_background.is_file() else "",
+            "hideWallpaper": not self.state.get("show_wallpaper", True),
+            "wallpaperLayout": self.wallpaper_layout("", background),
             "bottomInset": bottom_inset,
             "characterHidden": bool(self.state.get("character_hidden")),
         }
         stem = self.current_stem()
         if stem and not scene["characterHidden"]:
-            if self.framing_preview and self.framing_preview[0] == stem:
+            if not self.edit_secondary and self.framing_preview and self.framing_preview[0] == stem:
                 scene["framing"] = self.framing_preview[1]
             else:
                 scene["framing"] = self.state.get("framing", {}).get(stem, {})
@@ -733,7 +1146,31 @@ class Desk(QWidget):
                 if manifest.is_file():
                     scene["model"] = QUrl.fromLocalFile(str(manifest)).toString()
                     break
-        self.stage.page().runJavaScript("window.setScene?.(" + json.dumps(scene) + ")")
+        self.wallpaper_diagnostic = {
+            "selected": self.state.get("wallpaper"),
+            "default": str(fallback_background),
+        }
+        other = self.second
+        if other and other.ready and other.desktop_screen in QApplication.screens():
+            screen = other.desktop_screen
+            path = Path(self.state.get("second_wallpaper") or fallback_background)
+            if not path.is_file():
+                path = fallback_background
+            secondary = dict(scene,
+                wallpaperLayout=self.wallpaper_layout("second_", path),
+                hideWallpaper=not self.state.get("second_show_wallpaper", True),
+                wallpaper=QUrl.fromLocalFile(str(path)).toString() if path.is_file() else "",
+                bottomInset=max(0, screen.geometry().bottom()-screen.availableGeometry().bottom()),
+                framing=self.state.get("second_framing", {}).get(stem, {}))
+            if self.edit_secondary and self.framing_preview and self.framing_preview[0] == stem:
+                secondary["framing"] = self.framing_preview[1]
+            if secondary["hideWallpaper"]:
+                secondary["systemBackground"] = windows_background(screen)
+            self.present_scene(other, secondary)
+        if scene["hideWallpaper"]:
+            scene["systemBackground"] = windows_background(self.desktop_screen)
+        self.diagnostic_scene = scene
+        self.present_scene(self, scene)
         self.last_audio_mouth = None
         self.audio_follow.send()
 
@@ -764,9 +1201,13 @@ class Desk(QWidget):
 
         submit(warm, warmed)
 
-    def interact_at(self, x, y):
+    def interact_at(self, x, y, target=None):
+        window = self.second if target is not None else self
+        view = character_view(window)
         def clicked(raw):
-            if not raw:
+            if not raw or (target is not None and (not self.second or self.second.stage is not target)):
+                return
+            if character_view(window) is not view:
                 return
             request = json.loads(raw)
             slug = self.state.get("character", "marsha")
@@ -816,10 +1257,10 @@ class Desk(QWidget):
                         pass
             motion_url = QUrl.fromLocalFile(str(action)).toString() if action else None
             payload = json.dumps([request["token"], motion_url, sound])
-            self.stage.page().runJavaScript(f"window.playCharacterAction?.(...{payload})")
+            view.page().runJavaScript(f"window.playCharacterAction?.(...{payload})")
 
         script = f"JSON.stringify(window.clickCharacter?.({x}, {y}) ?? null)"
-        self.stage.page().runJavaScript(script, clicked)
+        view.page().runJavaScript(script, clicked)
 
     def current_stem(self):
         character = self.state.get("character", "marsha")
@@ -852,6 +1293,22 @@ class Desk(QWidget):
         def values():
             return {key: control.value() for key, control in controls.items()}
 
+        drafts = [dict(saved), dict(self.state.get("second_framing", {}).get(stem, {}))]
+        self.edit_secondary = False
+        if len(QApplication.screens()) > 1:
+            picker = PanelCombo()
+            picker.addItems(["主屏", "副屏"])
+            form.insertRow(0, "调整屏幕", picker)
+            def switch(index):
+                drafts[int(self.edit_secondary)] = values()
+                self.edit_secondary = bool(index)
+                for key, spin in controls.items():
+                    spin.blockSignals(True)
+                    spin.setValue(drafts[index].get(key, defaults[key]))
+                    spin.blockSignals(False)
+                preview()
+            picker.currentIndexChanged.connect(switch)
+
         def preview():
             self.framing_preview = (stem, values())
             self.update_stage()
@@ -883,19 +1340,26 @@ class Desk(QWidget):
         dialog.move(x, y)
         result = dialog.exec()
         self.framing_preview = None
+        drafts[int(self.edit_secondary)] = values()
+        self.edit_secondary = False
         if result == QDialog.DialogCode.Accepted:
-            saved_framing = self.state.setdefault("framing", {})
-            if values() == defaults:
-                saved_framing.pop(stem, None)
-            else:
-                saved_framing[stem] = values()
+            for key, draft in zip(("framing", "second_framing"), drafts):
+                saved_framing = self.state.setdefault(key, {})
+                if not draft or draft == defaults:
+                    saved_framing.pop(stem, None)
+                else:
+                    saved_framing[stem] = draft
             self.save_scene()
         else:
             self.update_stage()
         dialog.deleteLater()
 
-    def apply_wallpaper(self, path):
-        self.state["wallpaper"] = str(path)
+    def apply_wallpaper(self, path, secondary=False):
+        prefix = "second_" if secondary else ""
+        self.wallpaper_layout(prefix, path)
+        diagnostics.event("切换壁纸", "副屏" if secondary else "主屏")
+        self.state[prefix+"wallpaper"] = str(path)
+        self.state[prefix+"show_wallpaper"] = True
         self.save_scene()
 
     @Slot(bool, float)
@@ -909,16 +1373,73 @@ class Desk(QWidget):
         changed = getattr(self, "last_audio_mouth", None) != signature
         self.last_audio_mouth = signature
         payload = json.dumps([active, level, mouth if changed else None, face if changed else None])
-        self.stage.page().runJavaScript(f"window.updateDesktopAudio?.(...{payload})")
+        character_view(self).page().runJavaScript(f"window.updateDesktopAudio?.(...{payload})")
+        if self.second and self.second.ready:
+            character_view(self.second).page().runJavaScript(f"window.updateDesktopAudio?.(...{payload})")
 
     def save_audio_settings(self):
         self.state["desktop_audio"] = dict(self.audio_follow.config)
         self.save_scene()
 
+    def desktop_diagnostics(self):
+        user = C.WinDLL("user32")
+        user.GetParent.argtypes = (W.HWND,)
+        user.GetParent.restype = W.HWND
+        user.FindWindowW.argtypes = (W.LPCWSTR, W.LPCWSTR)
+        user.FindWindowW.restype = W.HWND
+        user.IsWindowVisible.argtypes = (W.HWND,)
+        user.IsWindowVisible.restype = W.BOOL
+        parent = user.GetParent(int(self.winId())) if self.attached else None
+        native = []
+        if self.attached:
+            host = desktop_host(create=False)
+            for title, window in (("主屏", self), ("副屏", self.second)):
+                if window is None:
+                    continue
+                hwnd = int(window.winId())
+                matches = bool(host and user.GetParent(hwnd) == host)
+                visible = bool(user.IsWindowVisible(hwnd))
+                level = "正常" if matches and visible else "警告"
+                native.append(f"{title} Windows 挂载 {level} | 当前宿主匹配 {matches} | 窗口可见标记 {visible}")
+        user.GetWindowLongW.argtypes = (W.HWND, C.c_int)
+        user.GetWindowLongW.restype = W.LONG
+        menu_top = bool(user.GetWindowLongW(int(self.menu.winId()), -20) & 8)
+        native.append("菜单 Windows 层级：" + ("警告，菜单处于最上层" if menu_top else "普通层"))
+
+        taskbar = user.FindWindowW("Shell_TrayWnd", None)
+        if taskbar:
+            taskbar_state = "Windows 标记为可见" if user.IsWindowVisible(taskbar) else "Windows 标记为隐藏"
+        else:
+            taskbar_state = "未找到 Windows 任务栏窗口"
+        inset = getattr(self, "diagnostic_scene", {}).get("bottomInset", 0)
+        area = self.stage.size()
+        return [
+            *native,
+            f"桌面挂载：{'已连接宿主窗口' if parent else '宿主窗口已断开' if self.attached else '普通窗口模式'}",
+            f"自动识别显示器：{len(QApplication.screens())} 块",
+            "主屏背景：" + ("应用壁纸" if self.state.get("show_wallpaper", True) else "应用壁纸已隐藏"),
+            "副屏：" + ((self.second.problem or "页面已加载") if self.second else "未启用或未连接"),
+            "副屏背景：" + (Path(self.state.get("second_wallpaper") or "").name or "默认" if self.state.get("second_show_wallpaper", True) else "应用壁纸已隐藏"),
+            f"Windows 任务栏：{taskbar_state} | 底部预留 {inset} px",
+            f"渲染控件：{area.width()} × {area.height()} | 菜单窗口："
+            f"{'已显示' if self.menu.isVisible() else '已隐藏'}",
+        ]
+
+    @property
+    def character_stage(self):
+        return character_view(self)
+
+    def record_stage_load(self, ready):
+        self.stage_problem = "" if ready else "桌面渲染页面加载失败"
+
+    def record_stage_exit(self, status, code):
+        self.stage_problem = f"渲染进程已终止（{status.name}，退出码 {code}）"
+
     def open_audio_settings(self):
         dialog = AudioSettings(self, self.audio_follow)
         dialog.exec()
         dialog.refresh_timer.stop()
+        dialog.screen_timer.stop()
         if not self.audio_follow.config["enabled"]:
             self.audio_follow.close()
         dialog.deleteLater()
@@ -983,7 +1504,6 @@ class Desk(QWidget):
             button.setObjectName("variantRow")
             button.setFixedHeight(VARIANT_HEIGHT)
             button.setIconSize(QSize(28, 28))
-            button.setToolTip(name)
             self.variant_rows[stem] = button
             self.load_variant_icon(stem, button)
             button.setCheckable(True)
@@ -1147,8 +1667,13 @@ def ensure_runtime_ready(attempts=4):
 
 if __name__ == "__main__":
     set_app_user_model_id()
+    if "--native-gpu" in sys.argv:
+        flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split()
+        software_flags = {"--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--use-angle=swiftshader"}
+        os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flag for flag in flags if flag not in software_flags)
     app = QApplication(sys.argv)
     app.setApplicationName("1999Desk")
+    app.setApplicationVersion(diagnostics.VERSION)
     app.setQuitOnLastWindowClosed(False)
 
     server, existing = acquire_single_instance()

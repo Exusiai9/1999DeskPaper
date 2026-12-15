@@ -1,12 +1,13 @@
 from pathlib import Path
+import desk_diagnostics as diagnostics
 from functools import partial
 from hashlib import sha256
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QListView, QMenu, QMessageBox, QStyledItemDelegate, QPushButton, QScrollArea, QSizeGrip, QStyle, QStyleOptionViewItem, QStyleOptionToolButton, QStylePainter, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QListWidget, QListView, QMenu, QMessageBox, QStyledItemDelegate, QPushButton, QScrollArea, QSizeGrip, QStyle, QSizePolicy, QStyleOptionViewItem, QStyleOptionToolButton, QStylePainter, QToolButton, QVBoxLayout, QWidget,
 )
 
 import uttu
@@ -15,14 +16,115 @@ import voice
 
 
 class ResourceGroupDelegate(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        size.setHeight(max(40, size.height()))
+        return size
+
     def paint(self, painter, option, index):
         option = QStyleOptionViewItem(option)
         option.state &= ~QStyle.StateFlag.State_HasFocus
         super().paint(painter, option, index)
-        if option.state & QStyle.StateFlag.State_Selected:
-            rect = option.rect.adjusted(3, 5, 0, -5)
-            rect.setWidth(2)
-            painter.fillRect(rect, QColor("#df6931"))
+        if index.row() == self.parent().parent_combo.currentIndex():
+            rect = option.rect
+            painter.fillRect(rect.left(), rect.bottom()-1, rect.width(), 2, QColor("#df6931"))
+
+
+class PanelCombo(QComboBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        view = QListView(self)
+        view.parent_combo = self
+        self.setView(view)
+        self.setItemDelegate(ResourceGroupDelegate(view))
+        self.setStyleSheet("""
+            QComboBox { border-radius:6px; padding-right:24px; }
+            QComboBox::drop-down, QComboBox::down-arrow { width:0; height:0; border:0; image:none; background:transparent; }
+            QComboBox QFrame { border:0; border-radius:0; background:#1d1d1c; }
+            QListView { border:0; border-radius:0; padding:0; outline:0; background:#1d1d1c;
+                selection-background-color:#302a24; selection-color:#f4ead9; }
+            QListView::item { padding:0 12px; margin:0; border:0; border-radius:0; }
+        """)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QPen
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#f4ead9"), 1.5, Qt.PenStyle.SolidLine,
+                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        x, y = self.width()-15, self.height()/2
+        painter.drawPolyline([QPointF(x-4,y-2), QPointF(x,y+2), QPointF(x+4,y-2)])
+        painter.end()
+
+    def showPopup(self):
+        from PySide6.QtGui import QRegion
+        popup = self.view().window()
+        if popup is self.window():
+            super().showPopup()
+            return
+        if not popup.property("squareDrawer"):
+            popup.setWindowFlags(popup.windowFlags() | Qt.WindowType.FramelessWindowHint
+                                 | Qt.WindowType.NoDropShadowWindowHint)
+            popup.setObjectName("squareComboDrawer")
+            popup.setStyleSheet("QFrame#squareComboDrawer { background:#1d1d1c; border:0; border-radius:0; padding:0; }")
+            popup.setProperty("squareDrawer", True)
+        popup.clearMask()
+        super().showPopup()
+        # Restrict the native popup itself, including the non-client corners.
+        popup.setMask(QRegion(popup.rect()))
+        import sys
+        if sys.platform == "win32":
+            import ctypes as C
+            try:
+                hwnd = C.c_void_p(int(popup.winId()))
+                for attribute, value in ((33, 1), (34, 0xfffffffe)):
+                    setting = C.c_uint(value)
+                    C.windll.dwmapi.DwmSetWindowAttribute(
+                        hwnd, attribute, C.byref(setting), C.sizeof(setting))
+            except (AttributeError, OSError):
+                pass
+
+
+class WallpaperPopup(QDialog):
+    def mousePressEvent(self, event):
+        # Qt normally replays the dismissing press on the underlying combo.
+        if self.parentWidget().group.rect().contains(
+                self.parentWidget().group.mapFromGlobal(event.globalPosition().toPoint())):
+            self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+            self.reject()
+            return
+        super().mousePressEvent(event)
+
+
+class WallpaperSource(PanelCombo):
+    requested = Signal()
+
+    def showPopup(self):
+        self.requested.emit()
+
+
+class WallpaperMenuDelegate(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        return QSize(0, 40)
+
+    def paint(self, painter, option, index):
+        rect = option.rect
+        if option.state & QStyle.StateFlag.State_MouseOver:
+            painter.fillRect(rect, QColor("#302a24"))
+        painter.save()
+        painter.setPen(QColor("#f4ead9"))
+        arrow = self.parent().property("categories") and index.row() > 0
+        area = rect.adjusted(14, 0, -28 if arrow else -10, 0)
+        title = option.fontMetrics.elidedText(index.data(), Qt.TextElideMode.ElideRight, area.width())
+        painter.drawText(area, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
+        if arrow:
+            painter.drawText(rect.adjusted(0, 0, -12, 0),
+                             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, "▸")
+        if index.row() == self.parent().property("activeRow"):
+            painter.fillRect(rect.left(), rect.bottom()-1, rect.width(), 2, QColor("#df6931"))
+        painter.restore()
 
 
 class Completion(QObject):
@@ -100,7 +202,6 @@ class PanelDialog(QDialog):
         close = QPushButton("×")
         close.setObjectName("panelClose")
         close.setFixedSize(44, 42)
-        close.setToolTip("关闭")
         close.setAccessibleName("关闭")
         close.clicked.connect(self.reject)
         bar_layout.addWidget(close)
@@ -128,6 +229,44 @@ class ResourceCard(QToolButton):
             self.update()
 
     def paintEvent(self, event):
+        if self.objectName() == "wallpaperTile":
+            with QPainter(self) as painter:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+                clip = QPainterPath()
+                clip.addRoundedRect(rect, 8, 8)
+                painter.setClipPath(clip)
+                painter.fillRect(rect, QColor("#25201c"))
+                image = self.icon().pixmap(self.size(), self.devicePixelRatioF())
+                if not image.isNull():
+                    size = image.size()
+                    size.scale(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding)
+                    target = QRectF(0, 0, size.width(), size.height())
+                    target.moveCenter(rect.center())
+                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                    painter.drawPixmap(target, image, QRectF(image.rect()))
+                if image.isNull() and not self.overlay_text:
+                    painter.setPen(QColor("#c4b4a3"))
+                    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter,
+                                     self.property("previewStatus") or "加载中…")
+                if self.overlay_text:
+                    painter.fillRect(rect, QColor(12, 10, 9, 190))
+                    painter.setPen(QColor("#fff2df"))
+                    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.overlay_text)
+                elif self.underMouse():
+                    metrics = self.fontMetrics()
+                    caption = QRectF(rect)
+                    caption.setTop(rect.bottom() - metrics.height() - 14)
+                    painter.fillRect(caption, QColor(18, 15, 13, 195))
+                    painter.setPen(QColor("#fff2df"))
+                    title = metrics.elidedText(self.text(), Qt.TextElideMode.ElideRight,
+                                               int(caption.width()) - 20)
+                    painter.drawText(caption, Qt.AlignmentFlag.AlignCenter, title)
+                painter.setClipping(False)
+                painter.setPen(QColor("#ef8850" if self.underMouse() or self.hasFocus() or self.isChecked()
+                                      else "#824828"))
+                painter.drawPath(clip)
+            return
         if not self.overlay_text:
             super().paintEvent(event)
             return
@@ -159,55 +298,67 @@ class ResourceCard(QToolButton):
 
 class ResourceLibrary(PanelDialog):
     bundle_progress = Signal(str)
-    wallpaper_progress = Signal(str)
-    PAGE_SIZE = 12
 
     def __init__(self, desk, people=False):
         super().__init__(desk, "人物档案" if people else "背景剪贴簿", resizable=True)
         self.desk = desk
         self.people = people
-        self.page = 0
         self.generation = 0
         self.busy = False
         self.downloading_key = None
         self.card_overlay = ""
         self.bundle_progress.connect(self.show_bundle_progress, Qt.ConnectionType.QueuedConnection)
-        self.wallpaper_progress.connect(self.show_wallpaper_progress, Qt.ConnectionType.QueuedConnection)
-        self.resize(780, 590)
+        self.resize(828 if people else 930, 620)
         layout = self.body
         controls = QHBoxLayout()
-        self.group = QComboBox()
-        group_view = QListView(self.group)
-        group_view.setStyleSheet(
-            "QListView { background: #242220; outline: 0; "
-            "selection-background-color: #342820; selection-color: #efd6b8; }"
-            "QListView::item { padding: 4px 7px; border: 0; outline: 0; }"
-        )
-        group_view.setItemDelegate(ResourceGroupDelegate(group_view))
-        self.group.setView(group_view)
-        self.group.addItem("本地资源", None)
-        self.group.currentIndexChanged.connect(self.change_group)
+        if people:
+            self.group = PanelCombo()
+            self.group.addItem("本地资源", None)
+            self.group.currentIndexChanged.connect(self.change_group)
+        else:
+            self.group = WallpaperSource()
+            self.group.addItem("本地资源")
+            self.browsing = False
+            self.local_category = None
+            self.category = None
+            self.group.requested.connect(self.choose_source)
+            self.sources = None
+            self.folder = None
+            self.group.setFixedWidth(147)
+        if people:
+            self.group.setMinimumWidth(155)
         controls.addWidget(self.group)
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索人物" if people else "搜索壁纸")
         self.search.textChanged.connect(self.change_group)
         controls.addWidget(self.search, 1)
-        self.online = QPushButton("浏览 UTTU")
-        self.online.clicked.connect(self.load_catalog)
-        controls.addWidget(self.online)
         if not people:
-            self.pack = QPushButton("下载整组")
-            self.pack.clicked.connect(self.download_pack)
-            self.pack.setEnabled(False)
-            controls.addWidget(self.pack)
+            self.online = QPushButton("浏览 UTTU")
+            self.online.clicked.connect(self.toggle_wallpaper_source)
+            controls.addWidget(self.online)
+            from audio_settings import LayoutButton
             add = QPushButton("导入图片")
             add.clicked.connect(self.import_local)
             controls.addWidget(add)
+            adjust = LayoutButton()
+            adjust.setFixedSize(34, 32)
+            adjust.setAccessibleName("调整当前壁纸布局")
+            adjust.clicked.connect(self.edit_layout)
+            controls.addWidget(adjust)
         else:
+            self.online = QPushButton("浏览 UTTU")
+            self.online.clicked.connect(self.load_catalog)
+            controls.addWidget(self.online)
             self.visibility = QPushButton()
             self.visibility.clicked.connect(self.toggle_character_visibility)
             self.update_visibility_button()
             controls.addWidget(self.visibility)
+            self.pin = QPushButton()
+            self.pin.setCheckable(True)
+            self.pin.setChecked(bool(desk.state.get("character_topmost")))
+            self.pin.setText("取消置顶" if self.pin.isChecked() else "置顶人物")
+            self.pin.clicked.connect(self.toggle_topmost)
+            controls.addWidget(self.pin)
         layout.addLayout(controls)
         self.status = QLabel()
         self.status.setObjectName("panelStatus")
@@ -215,22 +366,29 @@ class ResourceLibrary(PanelDialog):
         layout.addWidget(self.status)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.verticalScrollBar().setStyleSheet(
+            "QScrollBar:vertical { width: 6px; background: transparent; margin: 5px 0; }"
+            "QScrollBar::handle:vertical { background: #85817d; border-radius: 3px; min-height: 36px; }"
+            "QScrollBar::handle:vertical:hover { background: #ada69f; }"
+        )
         panel = QWidget()
         self.grid = QGridLayout(panel)
-        self.grid.setAlignment(Qt.AlignmentFlag.AlignTop)
+        if people:
+            self.grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+            self.grid.setHorizontalSpacing(8)
+            self.grid.setContentsMargins(4, 0, 4, 0)
+        else:
+            self.grid.setAlignment(Qt.AlignmentFlag.AlignTop)
+            self.grid.setContentsMargins(0, 0, 16, 0)
+            self.grid.setSpacing(10)
+            for column in range(3):
+                self.grid.setColumnStretch(column, 1)
         scroll.setWidget(panel)
         layout.addWidget(scroll, 1)
-        footer = QHBoxLayout()
-        self.previous = QPushButton("上一页")
-        self.previous.clicked.connect(lambda: self.move_page(-1))
-        self.next = QPushButton("下一页")
-        self.next.clicked.connect(lambda: self.move_page(1))
-        self.count = QLabel()
-        self.count.setObjectName("panelCount")
-        footer.addWidget(self.previous)
-        footer.addWidget(self.count, 1)
-        footer.addWidget(self.next)
-        layout.addLayout(footer)
+        self.scroll = scroll
+        self.pending_thumbnails = []
+        scroll.verticalScrollBar().valueChanged.connect(self.schedule_thumbnails)
+        scroll.verticalScrollBar().rangeChanged.connect(self.schedule_thumbnails)
         self.catalog = None
         self.render()
 
@@ -240,18 +398,23 @@ class ResourceLibrary(PanelDialog):
         self.busy = True
         self.set_downloading_card(card_key, overlay)
         self.status.setText(message)
+        source = self.online if self.people else self.group
+        source.setEnabled(False)
         self.online.setEnabled(False)
-        if not self.people:
-            self.pack.setEnabled(False)
 
+        task = ("人物" if self.people else "壁纸") + " · " + message.split("「")[0].rstrip("…")[:18]
+        diagnostics.event("资源任务开始", task)
         def complete(result, error):
+            if error:
+                diagnostics.failed(task + "失败", error)
+            else:
+                diagnostics.event("资源任务完成", task)
             self.busy = False
             self.set_downloading_card(None)
             if not self.isVisible() and not finish_when_hidden:
                 return
+            source.setEnabled(True)
             self.online.setEnabled(True)
-            if not self.people:
-                self.pack.setEnabled(bool(self.group.currentData()))
             if error:
                 self.status.setText("操作失败 · " + error)
             else:
@@ -267,43 +430,167 @@ class ResourceLibrary(PanelDialog):
             card = self.grid.itemAt(index).widget()
             card.set_overlay(self.card_overlay if card.key == key else "")
 
-    def show_wallpaper_progress(self, key):
-        if self.busy:
-            self.set_downloading_card(key)
+    def edit_layout(self):
+        from audio_settings import WallpaperEditor
+        primary = QApplication.primaryScreen()
+        screens = [primary] + [screen for screen in QApplication.screens() if screen != primary]
+        index = 0
+        if len(screens) > 1:
+            menu = QMenu(self)
+            actions = [menu.addAction(name) for name in ("主屏", "副屏")]
+            button = self.sender()
+            selected = menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+            menu.deleteLater()
+            if not selected:
+                return
+            index = actions.index(selected)
+        if not self.desk.state.get("second_show_wallpaper" if index else "show_wallpaper", True):
+            self.status.setText("请先在设置中开启该屏的显示壁纸开关")
+            return
+        WallpaperEditor(self.desk).adjust_wallpaper(index, screens[index].geometry().size())
 
     def load_catalog(self):
         def loaded(data):
             self.catalog = data
             if self.group.count() == 1:
-                if self.people:
-                    self.group.addItem("UTTU 人物", "people")
-                else:
-                    for version in data:
-                        self.group.addItem(version.replace("_", "."), version)
+                self.group.addItem("UTTU 人物", "people")
             if self.group.currentIndex() == 1:
-                self.change_group()
+                self.render()
             else:
                 self.group.setCurrentIndex(1)
+        self.run_task(uttu.characters, loaded, "正在读取 UTTU 目录…")
 
-        self.run_task(uttu.characters if self.people else uttu.backgrounds,
-                      loaded, "正在读取 UTTU 目录…")
+    def toggle_wallpaper_source(self):
+        if self.browsing:
+            self.select_wallpapers()
+            return
+        self.browsing = True
+        self.online.setText("返回本地")
+        self.group.setItemText(0, "UTTU")
+        self.choose_source()
 
-    def change_group(self, *_):
-        self.page = 0
+    def select_wallpapers(self, category=None, folder=None, *, local=None):
+        self.browsing = bool(category)
+        self.online.setText("返回本地" if self.browsing else "浏览 UTTU")
+        self.local_category = local
+        diagnostics.event("剪贴簿筛选", f"{category or local or '全部'} / {folder or '全部'}")
+        self.folder = folder
+        self.catalog = self.sources[0][category] if category else None
+        label = category or local or "本地资源"
+        if folder:
+            label += " · " + self.sources[1].get(folder, folder)
+        self.category = category
+        self.group.setItemText(0, self.group.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, 105))
         self.render()
 
-    def move_page(self, offset):
-        self.page += offset
+    def choose_source(self):
+        popup = WallpaperPopup(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
+                        | Qt.WindowType.NoDropShadowWindowHint)
+        popup.setStyleSheet("QDialog { background:#1d1d1c; border:0; border-radius:0; }")
+        layout = QHBoxLayout(popup)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        layout.setSpacing(0)
+        categories = QListWidget()
+        categories.setProperty("categories", self.browsing)
+        versions = QListWidget()
+        for view in (categories, versions):
+            view.setMouseTracking(True)
+            view.setItemDelegate(WallpaperMenuDelegate(view))
+            view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            view.setStyleSheet("""
+                QListWidget { background: #1d1d1c; border: 0; border-radius:0; outline: 0; }
+                QScrollBar:vertical { width: 6px; background: transparent; }
+                QScrollBar::handle:vertical { background: #85817d; min-height: 36px; border-radius: 3px; }
+                QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+            """)
+            layout.addWidget(view, 0, Qt.AlignmentFlag.AlignTop)
+        labels = ["本地资源" if self.browsing else "全部", *uttu.Scrapbook.categories.values()]
+        categories.addItems(labels)
+        categories.setCurrentRow(labels.index((self.category if self.browsing else self.local_category) or labels[0]))
+        categories.setProperty("activeRow", categories.currentRow())
+        categories.setFixedSize(self.group.width(), 40 * len(labels))
+        versions.setFixedSize(225, 320)
+        versions.hide()
+        layout.setSizeConstraint(QHBoxLayout.SizeConstraint.SetFixedSize)
+        popup.move(self.group.mapToGlobal(self.group.rect().bottomLeft()))
+
+        def populate():
+            title = labels[categories.currentRow()]
+            groups, names = self.sources
+            versions.clear()
+            versions.addItem("全部")
+            active = list(groups[title]).index(self.folder) + 1 if self.folder in groups[title] else 0
+            versions.setProperty("activeRow", active)
+            for folder in groups[title]:
+                versions.addItem(names.get(folder, folder))
+                versions.item(versions.count()-1).setData(Qt.ItemDataRole.UserRole, folder)
+
+            versions.setCurrentRow(active)
+            versions.scrollToItem(versions.currentItem(), QListView.ScrollHint.PositionAtCenter)
+
+        def open_category(item):
+            if not self.browsing:
+                self.select_wallpapers(local=item.text() if categories.row(item) else None)
+                popup.accept()
+                return
+            if categories.row(item) == 0:
+                self.select_wallpapers()
+                popup.accept()
+                return
+            categories.setProperty("activeRow", categories.row(item))
+            categories.viewport().update()
+            versions.show()
+            if self.sources:
+                populate()
+            elif versions.count() == 0 or not versions.item(0).text().startswith("正在读取"):
+                versions.clear()
+                versions.addItem("正在读取 UTTU…")
+                def loaded(data, error):
+                    if data:
+                        diagnostics.event("UTTU 目录读取完成", str({k: len(v) for k, v in data[0].items()}))
+                        self.sources = data
+                    else:
+                        diagnostics.failed("UTTU 目录失败", error)
+                    if self.source_popup is not popup or not popup.isVisible():
+                        return
+                    if error:
+                        versions.clear()
+                        versions.addItem("读取失败，请重新选择分类")
+                    else:
+                        populate()
+                submit(uttu.scrapbook, loaded)
+
+        def select_version(item):
+            if self.sources and versions.item(0).text() == "全部":
+                self.select_wallpapers(labels[categories.currentRow()], item.data(Qt.ItemDataRole.UserRole))
+                popup.accept()
+
+        self.source_popup = popup
+        categories.itemClicked.connect(open_category)
+        versions.itemClicked.connect(select_version)
+        if self.category:
+            open_category(categories.currentItem())
+        popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        popup.exec()
+        self.source_popup = None
+        popup.deleteLater()
+
+    def change_group(self, *_):
         self.render()
 
     def render(self):
         self.generation += 1
+        self.pending_thumbnails.clear()
         while self.grid.count():
             self.grid.takeAt(0).widget().deleteLater()
 
-        group = self.group.currentData()
+        group = self.group.currentData() if self.people else (self.folder or "all" if self.catalog else None)
         if group and self.people:
             items = self.catalog
+        elif group == "all":
+            items = [item for entries in self.catalog.values() for item in entries]
+            versions = {id(item): version for version, entries in self.catalog.items() for item in entries}
         elif group:
             items = self.catalog[group]
         elif self.people:
@@ -316,29 +603,48 @@ class ResourceLibrary(PanelDialog):
         else:
             paths = [self.desk.default_wallpaper, *map(Path, self.desk.state.get("library", []))]
             paths += sorted((self.desk.backgrounds).rglob("*.webp"))
+            if self.local_category:
+                folders = dict(zip(uttu.Scrapbook.categories.values(),
+                                   ("main_story", "character_story", "illustrations", "backgrounds")))
+                folder = self.desk.backgrounds / folders[self.local_category]
+                paths = [p for p in paths if p.is_relative_to(folder)]
             items = [("箱子内" if p == self.desk.default_wallpaper else p.stem, p, "")
                      for p in dict.fromkeys(paths) if p.is_file()]
 
         query = self.search.text().strip().casefold()
         items = [item for item in items if query in f"{item[0]} {item[1]}".casefold()]
-        pages = max(1, (len(items) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
-        self.page = min(self.page, pages - 1)
-        start = self.page * self.PAGE_SIZE
-        for index, item in enumerate(items[start:start + self.PAGE_SIZE]):
+        for index, item in enumerate(items):
             title, key, thumb = item
+            item_group = versions[id(item)] if group == "all" and not self.people else group
             card = ResourceCard(key)
             card.set_overlay(self.card_overlay if key == self.downloading_key else "")
             card.setObjectName("resourceCard")
+            if self.people:
+                card.setStyleSheet(
+                    "QToolButton#resourceCard { border: 0; background: transparent; padding: 4px; }"
+                    "QToolButton#resourceCard:hover, QToolButton#resourceCard:focus { color: #ef8850; }"
+                )
             card.setText(title)
-            card.setToolTip(f"{title} · 下载并使用" if group else title)
+            card.setToolTip("右键管理人物" if self.people else "右键管理壁纸")
             card.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            card.setIconSize(QSize(84, 84) if self.people else QSize(208, 116))
-            card.setMinimumSize(142 if self.people else 212, 115 if self.people else 146)
-            card.clicked.connect(partial(self.activate, item, group))
+            card.setIconSize(QSize(108, 108) if self.people else QSize(208, 116))
+            if self.people:
+                card.setFixedSize(124, 145)
+            card.clicked.connect(partial(self.activate, item, item_group))
+            if not self.people:
+                card.setObjectName("wallpaperTile")
+                card.setAttribute(Qt.WidgetAttribute.WA_Hover)
+                card.setAccessibleName(title)
+                card.setMinimumSize(160, 142)
+                card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                card.setCheckable(True)
+                card.setChecked(isinstance(key, Path) and str(key) == self.desk.state.get("wallpaper"))
+                card.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                card.customContextMenuRequested.connect(partial(self.wallpaper_menu, card, item, item_group))
             if self.people and not group:
                 card.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
                 card.customContextMenuRequested.connect(partial(self.character_menu, card, title, key))
-            cols = 4 if self.people else 3
+            cols = 6 if self.people else 3
             self.grid.addWidget(card, index // cols, index % cols)
             if isinstance(key, Path):
                 card.setIcon(QIcon(str(key)))
@@ -349,14 +655,37 @@ class ResourceLibrary(PanelDialog):
                 if portrait.is_file():
                     card.setIcon(QIcon(str(portrait)))
                 elif thumb or stem:
-                    self.thumbnail(card, thumb or f"{uttu.ART}/headicon_small/{stem}.webp")
+                    self.pending_thumbnails.append((card, thumb or f"{uttu.ART}/headicon_small/{stem}.webp"))
             elif thumb:
-                self.thumbnail(card, thumb)
-        self.previous.setEnabled(self.page > 0)
-        self.next.setEnabled(self.page + 1 < pages)
-        self.count.setText(f"{len(items)} 项 · {self.page + 1} / {pages}")
-        if not self.people:
-            self.pack.setEnabled(bool(group) and not self.busy)
+                local = uttu.wallpaper_folder(self.desk.backgrounds, item_group) / Path(key).with_suffix(".webp").name if not self.people else None
+                if local and local.is_file():
+                    card.setIcon(QIcon(str(local)))
+                else:
+                    self.pending_thumbnails.append((card, thumb))
+        self.grid.activate()
+        self.scroll.verticalScrollBar().setValue(0)
+        self.schedule_thumbnails()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.schedule_thumbnails()
+
+    def schedule_thumbnails(self, *_):
+        QTimer.singleShot(40, self, self.load_visible_thumbnails)
+
+    def load_visible_thumbnails(self):
+        if not self.isVisible() or not self.pending_thumbnails:
+            return
+        viewport = self.scroll.viewport()
+        visible = viewport.rect().adjusted(0, -160, 0, 160)
+        pending = []
+        for card, url in self.pending_thumbnails:
+            position = card.mapTo(viewport, card.rect().topLeft())
+            if visible.intersects(card.rect().translated(position)):
+                self.thumbnail(card, url)
+            else:
+                pending.append((card, url))
+        self.pending_thumbnails = pending
 
     def verify_character(self, title, slug):
         """Re-check the character against the website and fill in anything missing,
@@ -472,6 +801,7 @@ class ResourceLibrary(PanelDialog):
                     pass
 
         def removed(_result):
+            diagnostics.event("删除人物", slug)
             del records[slug]
             desk.warmed_stems.difference_update(stems - shared)
             if desk.state.get("character") == slug:
@@ -496,6 +826,7 @@ class ResourceLibrary(PanelDialog):
             return len(clips)
 
         def applied(count):
+            diagnostics.event("切换语音", f"{slug} {language} {count} 条")
             self.desk.state["characters"][slug]["voice_language"] = language
             self.desk.save_scene()
             self.status.setText(f"已切换为{label}语音 · {count} 条")
@@ -506,15 +837,91 @@ class ResourceLibrary(PanelDialog):
         generation = self.generation
         key = sha256(url.encode()).hexdigest()
         path = self.desk.store / "previews" / f"{key}.webp"
-        if path.is_file():
-            card.setIcon(QIcon(str(path)))
+        def display_image(file):
+            image = QPixmap()
+            try:
+                if not image.loadFromData(file.read_bytes()):
+                    return False
+            except OSError:
+                return False
+            card.setIcon(QIcon(image))
+            card.update()
+            return True
+
+        invalid_cache = path.is_file()
+        if invalid_cache and display_image(path):
             return
 
-        def show(target, error):
-            if not error and self.isVisible() and generation == self.generation:
-                card.setIcon(QIcon(str(target)))
+        def fetch():
+            if invalid_cache:
+                path.unlink(missing_ok=True)
+            return uttu.download(url, path)
 
-        submit(partial(uttu.download, url, path), show)
+        def show(target, error):
+            if generation != self.generation or not self.isVisible():
+                return
+            if error or not target or not display_image(target):
+                diagnostics.failed("缩略图失败", error or "无法读取")
+                card.setProperty("previewStatus", "预览加载失败")
+                card.update()
+
+        submit(fetch, show)
+
+    def wallpaper_menu(self, card, item, group, point):
+        if self.busy:
+            return
+        menu = QMenu(self)
+        dual = len(QApplication.screens()) > 1
+        menu.addAction("设为主屏壁纸" if dual else "设为壁纸")
+        second = menu.addAction("设为副屏壁纸") if dual else None
+        path = item[1]
+        if group:
+            folder = uttu.wallpaper_folder(self.desk.backgrounds, group)
+            path = folder / Path(item[1]).with_suffix(".webp").name
+        menu.addSeparator()
+        remove = menu.addAction("删除壁纸")
+        remove.setEnabled(path.is_file() and path.resolve() != self.desk.default_wallpaper.resolve())
+        chosen = menu.exec(card.mapToGlobal(point))
+        menu.deleteLater()
+        if not chosen:
+            return
+        if chosen == remove:
+            self.delete_wallpaper(path)
+            return
+        apply = partial(self.desk.apply_wallpaper, secondary=chosen == second)
+        if group:
+            self.run_task(partial(uttu.wallpaper, item, group, self.desk.backgrounds),
+                          apply, "正在下载原图…", card_key=item[1])
+        else:
+            apply(item[1])
+
+    def delete_wallpaper(self, path):
+        from PySide6.QtCore import QFile
+        state = self.desk.state
+        target = path.resolve()
+        if target == self.desk.default_wallpaper.resolve():
+            return
+        entries = state.get("library", [])
+        managed = target.is_relative_to(self.desk.backgrounds.resolve()) and path.suffix.lower()==".webp"
+        message = "将下载的壁纸移到回收站" if managed else "从剪贴簿移除，保留原图"
+        if QMessageBox.question(self, "删除壁纸", f"{message}？\n{path.name}\n使用它的屏幕将显示系统壁纸。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        moved = QFile.moveToTrash(str(path)) if managed else True
+        if not (moved[0] if isinstance(moved, tuple) else moved):
+            diagnostics.event("壁纸删除失败")
+            self.status.setText("无法移到回收站，图片已保留")
+            return
+        diagnostics.event("移到回收站" if managed else "移除导入记录")
+        state["library"] = [x for x in entries if Path(x).resolve() != target]
+        for prefix in ("", "second_"):
+            key = prefix + "wallpaper"
+            if state.get(key) and Path(state[key]).resolve() == target:
+                state.pop(key, None)
+                state[prefix + "show_wallpaper"] = False
+        self.desk.save_scene()
+        self.render()
 
     def activate(self, item, group, _checked=False):
         title, key, thumb = item
@@ -535,6 +942,7 @@ class ResourceLibrary(PanelDialog):
                           self.desk.apply_wallpaper, "正在下载原图…", card_key=key)
         else:
             self.desk.apply_wallpaper(key)
+            self.render()
 
     def show_bundle_progress(self, message):
         if self.busy and self.isVisible():
@@ -550,9 +958,13 @@ class ResourceLibrary(PanelDialog):
             )
 
         def installed(record):
+            diagnostics.event("人物登记", f"{slug} | 后台 {not self.isVisible()}")
             previous = self.desk.state.get("characters", {}).get(slug, {})
             record.update(title=title, thumb=thumb, voice_language=previous.get("voice_language", "en"))
             self.desk.state.setdefault("characters", {})[slug] = record
+            if not self.isVisible():
+                self.desk.save_scene()
+                return
             if selected and slug != "marsha":
                 self.desk.save_scene()
             else:
@@ -573,26 +985,8 @@ class ResourceLibrary(PanelDialog):
             if pack["complete"] and not pack["unavailable"] and not pack["missing_files"]:
                 self.accept()
 
-        self.run_task(install, installed, "正在下载造型、动作、表情和英文语音…", card_key=slug)
-
-    def download_pack(self):
-        group = self.group.currentData()
-        entries = self.catalog[group]
-
-        def download_group():
-            failures = 0
-            for entry in entries:
-                self.wallpaper_progress.emit(entry[1])
-                try:
-                    uttu.wallpaper(entry, group, self.desk.backgrounds)
-                except OSError:
-                    failures += 1
-            return failures
-
-        def finished(failures):
-            self.status.setText(f"已保存 {len(entries) - failures} 张，失败 {failures} 张")
-
-        self.run_task(download_group, finished, f"正在下载 {len(entries)} 张壁纸…")
+        self.run_task(install, installed, "正在下载造型、动作、表情和英文语音…",
+                      card_key=slug, finish_when_hidden=True)
 
     def import_local(self):
         picker = QFileDialog(self, "导入壁纸", "", "图片 (*.png *.jpg *.jpeg *.webp)")
@@ -606,8 +1000,7 @@ class ResourceLibrary(PanelDialog):
             if selected not in entries:
                 entries.append(selected)
             self.desk.apply_wallpaper(Path(selected))
-            self.group.setCurrentIndex(0)
-            self.change_group()
+            self.select_wallpapers()
 
     def update_visibility_button(self):
         state = self.desk.state
@@ -615,12 +1008,17 @@ class ResourceLibrary(PanelDialog):
         self.visibility.setText("隐藏人物" if shown else "显示人物")
         self.visibility.setEnabled(shown or bool(state.get("characters")))
 
+    def toggle_topmost(self, checked):
+        self.desk.display_option("character_topmost", checked)
+        self.pin.setText("取消置顶" if checked else "置顶人物")
+
     def toggle_character_visibility(self):
         if self.busy:
             return
         state = self.desk.state
         if self.desk.current_stem():
             state["character_hidden"] = not state.get("character_hidden", False)
+            diagnostics.event("人物隐藏状态", str(state["character_hidden"]))
             self.desk.save_scene()
         else:
             self.desk.use_character(next(iter(state.get("characters", {})), None))
