@@ -167,22 +167,66 @@ class AudioFollow(QObject):
             self.core = None
 
 
+def repair_runtime_files():
+    import hashlib
+    from tempfile import TemporaryDirectory
+    import character_assets
+    import uttu
+
+    repaired, errors = [], []
+    for name, url, _ in character_assets.RUNTIME_FILES:
+        target = diagnostics.BASE / name
+        expected = diagnostics.EXPECTED["assets/characters/l2d/" + name]
+        try:
+            if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == expected:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            sources = [url]
+            if url.startswith("https://cdn.jsdelivr.net/npm/"):
+                sources.append(url.replace("https://cdn.jsdelivr.net/npm/", "https://unpkg.com/"))
+            with TemporaryDirectory(dir=target.parent) as tmp:
+                failures = []
+                for index, source in enumerate(sources):
+                    candidate = Path(tmp) / str(index)
+                    try:
+                        uttu.download_once(source, candidate)
+                        if hashlib.sha256(candidate.read_bytes()).hexdigest() != expected:
+                            raise ValueError("文件校验失败")
+                    except Exception as exc:
+                        failures.append(str(exc))
+                        continue
+                    candidate.replace(target)
+                    repaired.append(name)
+                    break
+                else:
+                    errors.append(f"{name}：{' / '.join(failures)}")
+        except OSError as exc:
+            errors.append(f"{name}：{exc}")
+    return repaired, errors
+
+
 class RuntimeDiagnostics(PanelDialog):
     def __init__(self, desk):
         super().__init__(desk, "运行检测", resizable=True)
         self.desk = desk
         self.resize(740, 560)
-        hint = QLabel("检测当前壁纸、角色、L2D 和语音。可点击角色复现问题，再重新检测并复制报告发给维护者。")
-        hint.setWordWrap(True)
-        self.body.addWidget(hint)
-        navigation = QHBoxLayout()
-        navigation.addWidget(QLabel("跳转到"))
-        self.sections = PanelCombo()
-        self.sections.setMaxVisibleItems(10)
-        self.sections.activated.connect(self.jump_section)
-        navigation.addWidget(self.sections, 1)
-        self.body.addLayout(navigation)
+        header = QHBoxLayout()
+        header.addWidget(QLabel("请将问题报告发给维护者"), 1)
+        self.repair = QPushButton("修复运行环境")
+        self.repair.clicked.connect(self.begin_repair)
+        header.addWidget(self.repair)
+        self.body.addLayout(header)
+        self.repair_timer = QTimer(self)
+        self.repair_timer.setInterval(200)
+        self.repair_timer.timeout.connect(self.finish_repair)
+        self.finished.connect(self.repair_timer.stop)
         self.report = QPlainTextEdit()
+        editor_style = """
+            QPlainTextEdit { background: #1e1e1e; color: #efe7da; padding: 5px;
+                border: none; border-bottom: 1px solid #804526; selection-background-color: #a04b22; }
+            QPlainTextEdit:focus { border-bottom: 2px solid #ed762d; }
+        """
+        self.report.setStyleSheet(editor_style)
         self.report.setReadOnly(True)
         self.report.setAccessibleName("运行检测报告")
         self.body.addWidget(self.report)
@@ -194,9 +238,9 @@ class RuntimeDiagnostics(PanelDialog):
         self.listen.setEnabled(False)
         self.listen.clicked.connect(lambda: self.start(play_sample=True))
         buttons.addWidget(self.listen)
-        self.copy = QPushButton("复制报告")
-        self.copy.clicked.connect(self.copy_report)
-        buttons.addWidget(self.copy)
+        self.generate = QPushButton("生成报告")
+        self.generate.clicked.connect(self.generate_report)
+        buttons.addWidget(self.generate)
         buttons.addStretch()
         self.body.addLayout(buttons)
         observations = QFormLayout()
@@ -206,7 +250,23 @@ class RuntimeDiagnostics(PanelDialog):
         self.heard = PanelCombo()
         self.heard.addItems(["未确认", "听到了", "没听到"])
         observations.addRow("试听结果", self.heard)
+        from PySide6.QtCore import QSettings, QStandardPaths
+        store = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
+        self.draft = QSettings(str(store / "diagnostics.ini"), QSettings.Format.IniFormat, self)
+        self.problem = QPlainTextEdit()
+        self.problem.setStyleSheet(editor_style)
+        self.problem.setFixedHeight(80)
+        self.problem.setPlaceholderText("例如：切换桌面后人物消失，仍能听到语音。")
+        self.problem.setTabChangesFocus(True)
+        self.problem.setPlainText(self.draft.value("description", "", type=str))
+        observations.addRow("请描述您遇到的问题", self.problem)
         self.body.addLayout(observations)
+        self.preview_timer = QTimer(self)
+        self.preview_timer.setSingleShot(True)
+        self.preview_timer.setInterval(400)
+        self.preview_timer.timeout.connect(self.show_report)
+        self.problem.textChanged.connect(self.save_description)
+        self.finished.connect(self.draft.sync)
         self.summary = []
         self.picture.currentTextChanged.connect(self.show_report)
         self.heard.currentTextChanged.connect(self.show_report)
@@ -218,24 +278,68 @@ class RuntimeDiagnostics(PanelDialog):
         self.finished.connect(self.deleteLater)
         QTimer.singleShot(0, self, self.start)
 
-    def copy_report(self):
-        QApplication.clipboard().setText(self.report.toPlainText())
-        self.copy.setText("已复制")
+    def begin_repair(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.repair.setEnabled(False)
+        self.repair.setText("正在修复…")
+        self.retry.setEnabled(False)
+        self.listen.setEnabled(False)
+        task = getattr(self.desk, "runtime_repair", None)
+        if task is None or task.done():
+            pool = ThreadPoolExecutor(max_workers=1)
+            self.desk.runtime_repair = pool.submit(repair_runtime_files)
+            pool.shutdown(wait=False)
+        self.repair_task = self.desk.runtime_repair
+        self.repair_timer.start()
+
+    def finish_repair(self):
+        if not self.repair_task.done():
+            return
+        self.repair_timer.stop()
+        self.repair.setText("修复运行环境")
+        try:
+            repaired, errors = self.repair_task.result()
+        except Exception as exc:
+            repaired, errors = [], [str(exc)]
+        message = "已修复 " + "、".join(repaired) if repaired else ""
+        if repaired:
+            message += "。请从托盘退出后重新启动软件。"
+        if errors:
+            message += "\n以下组件未能修复，请检查网络和目录写入权限后重试。\n" + "\n".join(errors)
+        diagnostics.event("运行环境修复", message.strip() or "四个渲染组件校验正常")
+        self.start()
+        if errors:
+            QMessageBox.warning(self, "修复未完成", message.strip())
+        else:
+            QMessageBox.information(self, "运行环境", message or "四个渲染组件均通过校验，无需修复。")
+
+    def save_description(self):
+        self.draft.setValue("description", self.problem.toPlainText())
+        self.preview_timer.start()
+
+    def generate_report(self):
+        self.preview_timer.stop()
+        self.show_report()
+        from PySide6.QtWidgets import QMessageBox
+        folder = diagnostics.ROOT / "reports"
+        try:
+            folder.mkdir(exist_ok=True)
+            path = folder / datetime.now().strftime("1999DeskPaper_%Y%m%d_%H%M%S_%f.txt")
+            with path.open("x", encoding="utf-8-sig") as output:
+                output.write(self.report.toPlainText())
+        except OSError as exc:
+            QMessageBox.warning(self, "报告保存失败", f"无法写入 {folder}\n{exc}")
+            return
+        try:
+            os.startfile(str(folder))
+        except OSError:
+            QMessageBox.information(self, "报告已保存", f"无法打开文件夹，请手动查看报告。\n{path}")
 
     def stop_sample(self):
         if hasattr(self, "token"):
             self.desk.character_stage.page().runJavaScript(
                 f"window.stopRuntimeSample?.({json.dumps(self.token)})"
             )
-
-    def jump_section(self, index):
-        line = self.sections.itemData(index)
-        if line is None:
-            return
-        cursor = self.report.textCursor()
-        cursor.setPosition(self.report.document().findBlockByNumber(line).position())
-        self.report.setTextCursor(cursor)
-        self.report.ensureCursorVisible()
 
     def show_report(self):
         if not self.summary or self.timer.isActive():
@@ -244,15 +348,11 @@ class RuntimeDiagnostics(PanelDialog):
             f"实际画面（用户确认）：{self.picture.currentText()}",
             f"试听结果（用户确认）：{self.heard.currentText()}",
         ]
+        description = self.problem.toPlainText().strip()
+        observations.append("问题描述：" if description else "问题描述：未填写")
+        observations.extend("  " + line for line in description.splitlines())
         lines = diagnostics.format_report(self.summary, observations)
-        self.sections.clear()
-        self.sections.addItem("报告顶部", 0)
-        for index, line in enumerate(lines):
-            if line.startswith("【") and line.endswith("】"):
-                self.sections.addItem(line[1:-1], index)
-        self.sections.setEnabled(True)
         self.report.setPlainText("\n".join(lines))
-        self.copy.setText("复制报告")
 
     def sample_layers(self, phase):
         token = self.token
@@ -277,15 +377,14 @@ class RuntimeDiagnostics(PanelDialog):
                 view.page().runJavaScript(f"window.inspectLayer?.({expected})", receive_layer)
 
     def start(self, *, play_sample=False):
+        self.repair.setEnabled(False)
         self.summary = []
         self.play_sample = play_sample
         if play_sample:
             self.heard.setCurrentIndex(0)
         self.listen.setEnabled(False)
-        self.sections.setEnabled(False)
         self.retry.setEnabled(False)
-        self.copy.setEnabled(False)
-        self.copy.setText("复制报告")
+        self.generate.setEnabled(False)
         self.report.setPlainText("正在检查本地资源和渲染状态…")
         desk = self.desk
         state = desk.state
@@ -438,8 +537,9 @@ class RuntimeDiagnostics(PanelDialog):
         self.summary = list(self.lines)
         self.show_report()
         self.listen.setEnabled(self.has_sample and not stage_error)
+        self.repair.setEnabled(True)
         self.retry.setEnabled(True)
-        self.copy.setEnabled(True)
+        self.generate.setEnabled(True)
 
 
 class SettingSwitch(QCheckBox):

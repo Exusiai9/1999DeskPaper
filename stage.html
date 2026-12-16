@@ -118,7 +118,7 @@ function details(p){
         ...Object.entries(diag.scripts).map(([k,v])=>k+'：'+v),
         Object.entries(deps).map(([k,v])=>k+' '+(v?'已注册':'缺失')).join(' | '),
         '模型：'+(diag.url?.split('/').slice(-2).join('/')||'无')+' | '+p.files,
-        '渲染实例：PIXI '+(renderer?.renderer?'有':'无')+' | Spine '+(spineScene?.player?'有':'无'),
+        '渲染实例：PIXI '+(renderer?.view.isConnected?'已挂载':renderer?'已暂停并移除画布':'无')+' | Spine '+(spineScene?.player?'有':'无'),
         '页面 '+document.visibilityState+' | 画面刷新回调 '+p.raf+' 次 | CPU 逻辑线程 '+navigator.hardwareConcurrency,
         '浏览器 '+navigator.userAgent.split('Chrome/').pop().split(' ')[0],
         '背景原图 '+wallpaper.naturalWidth+'×'+wallpaper.naturalHeight+' | 回退 '+usedFallback,
@@ -275,7 +275,7 @@ window.stopRuntimeSample = function (token) {
 window.inspectLayer = function (expected) {
     const image = wallpaper.hidden ? systemBackground : wallpaper;
     const rect = image.getBoundingClientRect();
-    const canvas = character.querySelector('.spine-layer canvas') || renderer?.view;
+    const canvas = spineScene?.player?.canvas || (renderer?.view.isConnected ? renderer.view : null);
     const transparent = node => getComputedStyle(node).backgroundColor === 'rgba(0, 0, 0, 0)';
     return JSON.stringify({
         time: Math.round(performance.now()), frames: modelFrameCount,
@@ -430,6 +430,16 @@ function hideRigMarkers(model) {
         update(...args);
         for (const index of indices) core._model.drawables.opacities[index] = 0;
     };
+}
+
+// Keep the WebGL context reusable, but never composite an idle PIXI canvas.
+function parkCubism() {
+    if (!renderer) return;
+    renderer.stop();
+    renderer.view.remove();
+    current?.destroy();
+    current = undefined;
+    anchors = null;
 }
 
 function removeSpine(scene) {
@@ -1048,9 +1058,7 @@ window.setScene = async function (scene) {
     if (!desired) {
         removeSpine(spineScene);
         spineScene = undefined;
-        current?.destroy();
-        current = undefined;
-        if (renderer) renderer.render();
+        parkCubism();
         notice.textContent = "暂无角色模型。请在「人物 → UTTU 人物」中下载角色。";
         notice.hidden = Boolean(scene.characterHidden);
         return;
@@ -1066,27 +1074,33 @@ window.setScene = async function (scene) {
         if (scene.model.endsWith('.skel')) {
             if (!window.spine?.SpinePlayer) throw new Error('Missing Spine Player');
             diag.phase='创建 Spine 播放器并加载资源';
-        const prepared = await playSpine(scene.model);
+            const prepared = await playSpine(scene.model);
             if (request !== requestId) {
                 removeSpine(prepared);
                 return;
             }
-            current?.destroy();
-            current = undefined;
+            try {
+                frameSpine(prepared);
+            } catch (error) {
+                removeSpine(prepared);
+                throw error;
+            }
+            parkCubism();
             removeSpine(spineScene);
             spineScene = prepared;
             activeModelUrl = scene.model;
             prepared.layer.style.visibility = 'visible';
             diag.phase='Spine 已加载';
-        modelHealth = prepared.idle ? '正常：Spine 造型与待机动画已加载' : '警告：Spine 造型缺少待机动画';
-            frameModel();
+            modelHealth = prepared.idle ? '正常：Spine 造型与待机动画已加载' : '警告：Spine 造型缺少待机动画';
+            positionBubble();
             markPainted();
             return;
         }
         if (!window.PIXI?.live2d?.Live2DModel || !window.Live2DCubismCore) throw new Error("Missing Cubism runtime");
         if (!renderer) {
             diag.phase='创建 PIXI 渲染器';
-        renderer = new PIXI.Application({
+            renderer = new PIXI.Application({
+                autoStart: false,
                 backgroundAlpha: 0,
                 clearBeforeRender: true,
                 antialias: true,
@@ -1096,7 +1110,6 @@ window.setScene = async function (scene) {
             renderer.ticker.add(() => {
                 if (current) recordModelFrame();
             });
-            character.append(renderer.view);
         }
         diag.phase='读取 Cubism 模型';
         model = await PIXI.live2d.Live2DModel.from(scene.model, {
@@ -1129,15 +1142,22 @@ window.setScene = async function (scene) {
         current?.destroy();
         current = model;
         activeModelUrl = scene.model;
-        removeSpine(spineScene);
-        spineScene = undefined;
         anchors = nextAnchors;
         diag.phase='Cubism 已加载';
         modelHealth = idlePlaying ? '正常：Live2D 造型与待机动画已加载' : '警告：Live2D 造型未能启动待机动画';
         frameModel();
+        // Paint before replacing the last good Spine frame.
+        renderer.render();
+        removeSpine(spineScene);
+        spineScene = undefined;
+        if (!renderer.view.isConnected) character.append(renderer.view);
+        renderer.start();
         markPainted();
     } catch (error) {
-        if (request !== requestId) return;
+        if (request !== requestId) {
+            model?.destroy();
+            return;
+        }
         const reason=String(error?.message||error);
         reportFailure(diag.phase+' | '+reason+' | '+(error?.stack?.split('\n')[1]||''));
         diag.phase+='失败';
@@ -1145,8 +1165,8 @@ window.setScene = async function (scene) {
         modelHealth = missingRuntime ? '异常：缺少角色渲染组件' : '异常：造型或待机动画加载失败';
         logRuntimeEvent(modelHealth);
         console.error(error);
-        model?.destroy();
-        if (current === model) current = undefined;
+        if (model && current === model) parkCubism();
+        else model?.destroy();
         desired = undefined;
         notice.textContent = missingRuntime ? '缺少角色渲染组件，请按 README 安装运行库。' : '角色动画加载失败，请重新选择造型。';
         notice.hidden = false;

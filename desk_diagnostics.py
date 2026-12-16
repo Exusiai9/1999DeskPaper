@@ -7,7 +7,7 @@ from PySide6.QtCore import QUrl, qVersion
 from PySide6.QtGui import QGuiApplication, QImageReader
 from PySide6.QtWebEngineCore import QWebEngineSettings
 
-VERSION = "v0.1.2"
+VERSION = "v1.2.1"
 ROOT = Path(__file__).resolve().parent
 
 
@@ -22,7 +22,7 @@ def build_id():
     return digest.hexdigest()[:12]
 
 BASE = ROOT / 'assets/characters/l2d'
-EXPECTED = {'audio_settings.py': '3994c0f2a960fa0a529b85eaf30e3eb1d69814915be0d6c1a96058e8916ef374', 'desk.py': 'e44057083a09ed800c74ab52bd41a5b109fee330d2d6a50b7d5728977237223d', 'portrait.js': '30f2e18a5f9d7a483cd447102d5d859de56085823039e2203e48bc8092b080a1', 'stage.html': 'a082c317da7901a8d74b937dbc7ab9217b644d1eb740c1ed9b2ed0ac2f0e79e4', 'assets/characters/l2d/cubism/core.js': '25ae938cb4fe282ce189b357bcc97e603d1e1f7ec78bf04150d401c23cdc792f', 'assets/characters/l2d/cubism/pixi.js': '403f2f2ee8145fa17f60c5c89403056efe2680e5096ec2762036486914ed19c5', 'assets/characters/l2d/cubism/display.js': 'af1267e6d52759b245766c578d905bfa025b532d5c3cc727c370957c4409e21b', 'assets/characters/l2d/spine-player.js': 'b0aa6b7c1abbb82844ce3485c6362acc0e1b6eed815ec05825e83cb183b4cb28', 'library.py': '7d5e8b1e5547b9950613ab7dd8b2926a40667ed08e2b7092d416fdcebe175b42', 'uttu.py': '4b43a80bf4bfbfa2303e411f137fa4ef3112bc3ef2ccd81c8d33a2ed675160c6'}
+EXPECTED = {'audio_settings.py': '6d58193efd468fb83cd05324d8fbb34d208ea8d4f2a04420fa7c6c2705ea1fd5', 'desk.py': 'e44057083a09ed800c74ab52bd41a5b109fee330d2d6a50b7d5728977237223d', 'portrait.js': '30f2e18a5f9d7a483cd447102d5d859de56085823039e2203e48bc8092b080a1', 'stage.html': 'd5a104676e55c3ddf3057b2a5ada5221168ed8fbbd7db71acfedbb0d9ef0d4b1', 'assets/characters/l2d/cubism/core.js': '25ae938cb4fe282ce189b357bcc97e603d1e1f7ec78bf04150d401c23cdc792f', 'assets/characters/l2d/cubism/pixi.js': '403f2f2ee8145fa17f60c5c89403056efe2680e5096ec2762036486914ed19c5', 'assets/characters/l2d/cubism/display.js': 'af1267e6d52759b245766c578d905bfa025b532d5c3cc727c370957c4409e21b', 'assets/characters/l2d/spine-player.js': 'b0aa6b7c1abbb82844ce3485c6362acc0e1b6eed815ec05825e83cb183b4cb28', 'library.py': '7d5e8b1e5547b9950613ab7dd8b2926a40667ed08e2b7092d416fdcebe175b42', 'uttu.py': '4b43a80bf4bfbfa2303e411f137fa4ef3112bc3ef2ccd81c8d33a2ed675160c6'}
 
 def check_file(path, digest=None):
     try:
