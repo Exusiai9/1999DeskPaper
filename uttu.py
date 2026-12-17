@@ -357,9 +357,20 @@ def model_manifest(stem, cache):
     )
     refs["Motions"] = {"Idle": idle}
     refs.pop("Expressions", None)
-    for key in ("DisplayInfo", "Physics", "Pose", "UserData"):
+    for key in ("DisplayInfo", "UserData"):
         refs.pop(key, None)
-    for item in model_files(refs):
+    # Preserve optional Physics and Pose files when published by the model catalog.
+    for optional in ("Physics", "Pose"):
+        item = refs.get(optional)
+        if not isinstance(item, str) or not item.strip():
+            refs.pop(optional, None)
+            continue
+        try:
+            path = resource_path(item)
+            download(base + quote(path.as_posix()), folder / path)
+        except (OSError, IncompleteRead, ValueError):
+            refs.pop(optional, None)
+    for item in required_model_files(refs):
         path = resource_path(item)
         download(base + quote(path.as_posix()), folder / path)
     temporary = None
@@ -381,9 +392,69 @@ def resource_path(item):
     return path
 
 
-def model_files(refs):
+def required_model_files(refs):
     motions = refs.get("Motions", {})
     return [refs["Moc"], *refs["Textures"], *(item["File"] for item in motions.get("Idle", ()))]
+
+
+def model_files(refs):
+    files = required_model_files(refs)
+    for optional in ("Physics", "Pose"):
+        item = refs.get(optional)
+        if isinstance(item, str) and item.strip():
+            files.append(item)
+    return files
+
+
+def sync_optional_support_files(stem, cache):
+    """Retroactively wire cached Physics/Pose files into an existing model3.json if present."""
+    if not stem or not str(stem).isdigit():
+        return
+    folder = cache / "l2d" / "models" / str(stem)
+    manifest = folder / f"{stem}.model3.json"
+    catalog_path = cache / "l2d" / "interactions" / str(stem) / "catalog.json"
+    if not manifest.is_file() or not catalog_path.is_file():
+        return
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        catalog_refs = json.loads(catalog_path.read_text(encoding="utf-8")).get("FileReferences", {})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return
+    refs = data.get("FileReferences") if isinstance(data, dict) else None
+    if not isinstance(refs, dict) or not isinstance(catalog_refs, dict):
+        return
+    changed = False
+    inter_folder = cache / "l2d" / "interactions" / str(stem)
+    for key in ("Physics", "Pose"):
+        item = catalog_refs.get(key)
+        if not isinstance(item, str) or not item.strip():
+            continue
+        try:
+            rel = resource_path(item)
+        except ValueError:
+            continue
+        source = inter_folder / rel
+        target = folder / rel
+        if not target.is_file() or target.stat().st_size == 0:
+            if not source.is_file() or not source.stat().st_size:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(source.read_bytes())
+        if refs.get(key) != item:
+            refs[key] = item
+            changed = True
+    if changed:
+        temporary = None
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as file:
+                temporary = Path(file.name)
+                json.dump(data, file, ensure_ascii=False)
+            temporary.replace(manifest)
+        except OSError:
+            pass
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
 
 def complete_manifest(manifest):
@@ -489,13 +560,102 @@ def cached_interaction_motions(stem, cache, bundled):
     return files
 
 
-def interaction_motion(stem, cache, bundled, previous=None):
+MOTION_LABELS = {
+    "diantou": "点头",
+    "yaotou": "摇头",
+    "sikao": "思考",
+    "chayao": "叉腰",
+    "taishou": "抬手",
+    "baoxiong": "抱胸",
+    "woquan": "握拳",
+    "yaoqing": "邀请",
+    "anfu": "安抚",
+    "qidao": "祈祷",
+    "zhengli": "整理",
+    "jilu": "记录",
+    "pifeng": "披风",
+    "jingya": "惊讶",
+    "chijing": "吃惊",
+    "kaixin": "开心",
+    "weixiao": "微笑",
+    "haixiu": "害羞",
+    "shengqi": "生气",
+    "nanguo": "难过",
+    "fuyin": "抚音",
+    "xingli": "行礼",
+    "jushou": "举手",
+    "huishou": "挥手",
+    "wanshou": "挽手",
+    "baishou": "摆手",
+    "chumo": "触摸",
+    "shuxie": "书写",
+    "duhua": "读画",
+    "zhanshi": "展示",
+    "zhuyi": "注意",
+    "tanqi": "叹气",
+    "qinwen": "轻吻",
+    "jiu": "举杯",
+    "hecha": "品茶",
+    "kanshou": "看手",
+    "famo": "抚发",
+    "liaofa": "撩发",
+    "shanzi": "摇扇",
+    "zhelian": "遮脸",
+}
+
+HEAD_ZONE_HINTS = (
+    "diantou", "yaotou", "sikao", "weixiao", "kaixin", "haixiu",
+    "chijing", "jingya", "anfu", "zhengli", "famo", "liaofa", "tanqi",
+)
+
+AMBIENT_MOTION_HINTS = (
+    "diantou", "sikao", "zhengli", "anfu", "jilu", "pifeng",
+    "weixiao", "famo", "liaofa", "tanqi", "hecha", "kanshou", "qidao",
+)
+
+
+def motion_display_name(filename):
+    stem = Path(filename).name.removesuffix(".motion3.json")
+    core = re.sub(r"^(?:b_|tap_|click_|touch_|interact_)", "", stem, flags=re.I)
+    low = core.lower()
+    if low in MOTION_LABELS:
+        return MOTION_LABELS[low]
+    for key, label in MOTION_LABELS.items():
+        if key in low:
+            return label
+    return core or stem
+
+
+def list_interaction_motions(stem, cache, bundled):
+    if not stem or not str(stem).isdigit():
+        return []
+    files = cached_interaction_motions(str(stem), cache, bundled)
+    items = [(motion_display_name(name), name, path) for name, path in sorted(files.items())]
+    return items
+
+
+def interaction_motion(stem, cache, bundled, previous=None, *, zone=None):
     """Pick from local files only. The click never waits for a download."""
-    if not stem.isdigit():
+    if not stem or not str(stem).isdigit():
         return None
-    files = cached_interaction_motions(stem, cache, bundled)
-    alternatives = [path for name, path in files.items() if name != previous]
-    return random.choice(alternatives or list(files.values())) if files else None
+    files = cached_interaction_motions(str(stem), cache, bundled)
+    if not files:
+        return None
+    pool = list(files.items())
+    if zone == "head":
+        preferred = [(n, p) for n, p in pool if any(h in n.lower() for h in HEAD_ZONE_HINTS)]
+        if preferred:
+            pool = preferred
+    elif zone == "body":
+        preferred = [(n, p) for n, p in pool if not any(h in n.lower() for h in HEAD_ZONE_HINTS)]
+        if preferred:
+            pool = preferred
+    elif zone == "idle":
+        preferred = [(n, p) for n, p in pool if any(h in n.lower() for h in AMBIENT_MOTION_HINTS)]
+        if preferred:
+            pool = preferred
+    alternatives = [path for name, path in pool if name != previous]
+    return random.choice(alternatives or [path for _, path in pool])
 
 
 def preload_interaction_motions(stem, cache, bundled, limit=3):

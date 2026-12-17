@@ -3,49 +3,265 @@
 <meta charset="utf-8">
 <title>1999Desk</title>
 <style>
-html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#201b16; }
-#wallpaper,#character { position:absolute; inset:0; width:100%; height:100%; }
-#wallpaper { object-fit:cover; }
-#wallpaper-error { position:absolute; top:16px; left:50%; transform:translateX(-50%);
-                   z-index:2; font:14px sans-serif; background:#221f1b; color:#f0e2cb; padding:9px 14px; }
-#character { pointer-events:none; }
-.spine-layer { position:absolute; inset:0; }
-#notice { position:absolute; z-index:1; bottom:max(48px, calc(24px + var(--taskbar-inset, 0px)));
-          left:50%; transform:translateX(-50%);
-          font:14px sans-serif; background:#221f1b; color:#f0e2cb; padding:9px 14px; }
-#speech-bubble {
-    position:absolute; z-index:1; max-width:min(390px,47vw);
-    padding:10px 14px; border-radius:7px;
-    background:#101010; color:#fff; font:500 16px/1.6 "Noto Serif SC",SimSun,serif;
-    overflow-wrap:break-word; line-break:strict; pointer-events:none;
+:root {
+    --serif-cn: "Noto Serif SC", "Source Han Serif SC", "STSong", SimSun, serif;
+    --serif-en: "PT Serif", "Georgia", "Palatino Linotype", serif;
+    --accent-gold: #d6a468;
+    --accent-amber: #df6931;
+    --ink-ivory: #f6efe2;
+    --ink-parchment: #e7d7be;
 }
-#speech-bubble .unrevealed { visibility:hidden; }
-#speech-bubble::before {
-    content:""; position:absolute; left:-7px; top:15px;
-    border-right:8px solid #101010; border-top:6px solid transparent;
-    border-bottom:6px solid transparent;
+html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #1b1714;
+    user-select: none;
 }
-#speech-bubble[data-placement="lower"]::before,
-#speech-bubble[data-placement="above"]::before {
-    left:var(--speech-tail-x,50%); top:-7px; transform:translateX(-50%);
-    border:7px solid transparent; border-top:0; border-bottom-color:#101010;
+#stage-backdrop {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
 }
-#speech-bubble[data-placement="above"]::before {
-    top:auto; bottom:-7px; border-top:7px solid #101010; border-bottom:0;
+#wallpaper-motion {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    transform-origin: 50% 50%;
+    will-change: transform;
+}
+#system-background,
+#wallpaper {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+#stage-vignette {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+        radial-gradient(ellipse 84% 78% at 50% 46%, rgba(16, 13, 10, 0) 56%, rgba(12, 9, 7, 0.36) 100%),
+        linear-gradient(to top, rgba(12, 9, 7, 0.28) 0%, rgba(12, 9, 7, 0) 24%);
+}
+#character-motion {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    will-change: transform;
+}
+#character {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    opacity: 1;
+    transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+#character.fading {
+    opacity: 0;
+}
+.spine-layer {
+    position: absolute;
+    inset: 0;
+}
+
+#wallpaper-error {
+    position: absolute;
+    top: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 4;
+    font: 500 13px/1.5 var(--serif-cn);
+    letter-spacing: 0.04em;
+    background: rgba(24, 20, 18, 0.92);
+    color: var(--ink-parchment);
+    border: 1px solid rgba(214, 164, 104, 0.42);
+    padding: 8px 16px;
+}
+#notice {
+    position: absolute;
+    z-index: 4;
+    bottom: max(48px, calc(28px + var(--taskbar-inset, 0px)));
+    left: 50%;
+    transform: translateX(-50%);
+    font: 500 13px/1.5 var(--serif-cn);
+    letter-spacing: 0.05em;
+    background: rgba(22, 19, 17, 0.90);
+    color: var(--ink-parchment);
+    border: 1px solid rgba(214, 164, 104, 0.38);
+    padding: 8px 18px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+
+/* Reverse: 1999 Bottom-Center Cinema Subtitle System */
+#cinema-subtitle {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 3;
+    pointer-events: none;
+    padding: 64px 5vw max(34px, calc(24px + var(--taskbar-inset, 0px)));
+    background: linear-gradient(
+        to top,
+        rgba(11, 9, 8, 0.78) 0%,
+        rgba(13, 11, 9, 0.46) 54%,
+        rgba(13, 11, 9, 0.14) 80%,
+        rgba(13, 11, 9, 0) 100%
+    );
+    opacity: 0;
+    transform: translateY(8px);
+    transition:
+        opacity 360ms cubic-bezier(0.22, 1, 0.36, 1),
+        transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: opacity, transform;
+}
+#cinema-subtitle.visible {
+    opacity: 1;
+    transform: translateY(0);
+}
+#cinema-subtitle .subtitle-inner {
+    max-width: min(820px, 80vw);
+    margin: 0 auto;
+    text-align: center;
+}
+#cinema-subtitle .subtitle-speaker {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 11px;
+    margin-bottom: 10px;
+    opacity: 0.96;
+}
+#cinema-subtitle .subtitle-speaker[hidden] {
+    display: none;
+}
+#cinema-subtitle .speaker-rule {
+    width: 56px;
+    height: 1px;
+    flex-shrink: 0;
+    background: linear-gradient(90deg, rgba(214, 164, 104, 0), rgba(214, 164, 104, 0.65));
+}
+#cinema-subtitle .speaker-rule.right {
+    background: linear-gradient(270deg, rgba(214, 164, 104, 0), rgba(214, 164, 104, 0.65));
+}
+#cinema-subtitle .speaker-diamond {
+    width: 4.5px;
+    height: 4.5px;
+    background: var(--accent-gold);
+    transform: rotate(45deg);
+    opacity: 0.88;
+    flex-shrink: 0;
+}
+#cinema-subtitle .speaker-titles {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+}
+#cinema-subtitle .speaker-name {
+    font: 500 14px/1.2 var(--serif-cn);
+    letter-spacing: 0.22em;
+    text-indent: 0.22em;
+    color: var(--ink-parchment);
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.9);
+}
+#cinema-subtitle .speaker-sub {
+    font: 400 11px/1.2 var(--serif-en);
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: rgba(214, 164, 104, 0.72);
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
+}
+#cinema-subtitle .subtitle-text {
+    font: 400 clamp(17px, 1.32vw, 22px)/1.76 var(--serif-cn);
+    letter-spacing: 0.045em;
+    color: var(--ink-ivory);
+    text-shadow:
+        0 2px 12px rgba(6, 5, 4, 0.94),
+        0 0 2px rgba(6, 5, 4, 0.86);
+    overflow-wrap: break-word;
+    line-break: strict;
+    min-height: 1.76em;
+    transition: opacity 180ms ease;
+}
+#cinema-subtitle .subtitle-text.paging {
+    opacity: 0.12;
+}
+#cinema-subtitle .glyph {
+    display: inline;
+    position: relative;
+    top: 3px;
+    opacity: 0;
+    transition:
+        opacity 240ms ease-out,
+        top 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+#cinema-subtitle .glyph.revealed {
+    top: 0;
+    opacity: 1;
+}
+
+/* Subtle Reverse: 1999 gold ripple on character tap */
+.touch-ripple {
+    position: absolute;
+    z-index: 3;
+    width: 14px;
+    height: 14px;
+    margin-left: -7px;
+    margin-top: -7px;
+    border-radius: 50%;
+    border: 1px solid rgba(220, 174, 114, 0.68);
+    box-shadow: 0 0 10px rgba(214, 164, 104, 0.25);
+    pointer-events: none;
+    animation: touch-ripple-out 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes touch-ripple-out {
+    0% { transform: scale(0.7); opacity: 0.75; }
+    100% { transform: scale(3.4); opacity: 0; }
 }
 </style>
 <script>
-if (location.search === '?overlay=1') {
+const isOverlayPage = location.search === '?overlay=1';
+if (isOverlayPage) {
     document.documentElement.style.background = 'transparent';
-    document.write('<style>body { background: transparent; }</style>');
+    document.write('<style>body { background: transparent; } #stage-vignette { display: none; }</style>');
 }
 </script>
-<img id="system-background" hidden alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">
-<img id="wallpaper" alt="">
-<div id="character" aria-hidden="true"></div>
+<div id="stage-backdrop">
+    <div id="wallpaper-motion">
+        <img id="system-background" hidden alt="">
+        <img id="wallpaper" alt="">
+    </div>
+    <div id="stage-vignette" aria-hidden="true"></div>
+</div>
+<div id="character-motion">
+    <div id="character" aria-hidden="true"></div>
+</div>
 <div id="wallpaper-error" role="status" hidden>壁纸无法显示，请在「壁纸」中重新选择。</div>
 <div id="notice" role="status" hidden></div>
-<div id="speech-bubble" role="status" hidden></div>
+<div id="cinema-subtitle" role="status" aria-live="polite" hidden>
+    <div class="subtitle-inner">
+        <div class="subtitle-speaker" id="subtitle-speaker">
+            <span class="speaker-rule"></span>
+            <span class="speaker-diamond"></span>
+            <span class="speaker-titles">
+                <span class="speaker-name" id="subtitle-speaker-name"></span>
+                <span class="speaker-sub" id="subtitle-speaker-sub" hidden></span>
+            </span>
+            <span class="speaker-diamond"></span>
+            <span class="speaker-rule right"></span>
+        </div>
+        <div class="subtitle-text" id="subtitle-text"></div>
+    </div>
+</div>
 <script>
 const diag = {errors:[], scripts:{}, phase:'等待场景'};
 function safeText(s) {
@@ -91,6 +307,8 @@ async function inspectFiles(probe,url) {
         const f=JSON.parse(raw).FileReferences;
         if(!f?.Moc || !f.Textures?.length) throw Error('清单缺少 Moc 或贴图');
         refs=[f.Moc,...f.Textures,...(f.Motions?.Idle||[]).map(m=>m.File)];
+        if (typeof f.Physics === 'string' && f.Physics) refs.push(f.Physics);
+        if (typeof f.Pose === 'string' && f.Pose) refs.push(f.Pose);
     } else {
         refs=[base.href,...raw.trim().split(/\r?\n\s*\r?\n/).map(s=>s.split(/\r?\n/)[0].trim()).filter(Boolean)];
         if(refs.length<2) throw Error('图集未列出贴图');
@@ -134,8 +352,19 @@ function details(p){
 <script src="portrait.js"></script>
 <script src="assets/characters/l2d/spine-player.js"></script>
 <script>
+const wallpaperMotion = document.querySelector('#wallpaper-motion');
 const wallpaper = document.querySelector('#wallpaper');
 const systemBackground = document.querySelector('#system-background');
+const stageVignette = document.querySelector('#stage-vignette');
+const characterMotion = document.querySelector('#character-motion');
+const character = document.querySelector('#character');
+const notice = document.querySelector('#notice');
+const subtitleBox = document.querySelector('#cinema-subtitle');
+const subtitleSpeaker = document.querySelector('#subtitle-speaker');
+const subtitleSpeakerName = document.querySelector('#subtitle-speaker-name');
+const subtitleSpeakerSub = document.querySelector('#subtitle-speaker-sub');
+const subtitleText = document.querySelector('#subtitle-text');
+
 systemBackground.onerror = () => {
     systemBackground.hidden = true;
     logRuntimeEvent('Windows 壁纸读取失败，已使用系统桌面底色');
@@ -153,9 +382,7 @@ window.setSystemBackground = function (background) {
         systemBackground.src = background.url;
     }
 };
-const character = document.querySelector('#character');
-const notice = document.querySelector('#notice');
-const bubble = document.querySelector('#speech-bubble');
+
 let renderer;
 let current;
 let spineScene;
@@ -164,12 +391,16 @@ let desired;
 let activeModelUrl;
 let actionToken = 0;
 let pendingAction;
+let lastClickAt = 0;
 let noticeTimeout;
 let audioContext;
 let speech;
+let subtitleDwellTimer;
+let subtitleHideTimer;
 let voiceFace;
 let bottomInset = 0;
 let framing = { x: 0, y: 0, scale: 1 };
+let characterMeta = { name: '', sub: '' };
 const eyeLine = 0.324;
 let requestId = 0;
 let modelHealth = '未加载';
@@ -177,6 +408,34 @@ let webglLost = false;
 let runtimeProbe;
 const runtimeEvents = [];
 let modelFrameCount = 0;
+
+// Dynamic wallpaper + Live2D Look-At state
+const motionConfig = {
+    parallaxEnabled: true,
+    parallaxStrength: 1.0,
+    breatheEnabled: true,
+    breatheStrength: 1.0,
+    lookAtEnabled: true,
+    lookAtStrength: 0.70,
+    voiceMuted: false,
+};
+const pointer = {
+    targetX: 0,
+    targetY: 0,
+    smoothX: 0,
+    smoothY: 0,
+    gazeWeight: 0,
+    lastMovedAt: 0,
+    hasExternalInput: false,
+};
+let powerPaused = false;
+let motionRafId = 0;
+let lastMotionTick = 0;
+let motionTime = 0;
+let lastBgTransform = '';
+let lastCharTransform = '';
+let currentFgDx = 0;
+let currentFgDy = 0;
 
 function recordModelFrame() {
     modelFrameCount += 1;
@@ -195,6 +454,7 @@ character.addEventListener('webglcontextrestored', () => {
     webglLost = false;
     logRuntimeEvent('WebGL 上下文恢复');
 }, true);
+
 const wallpaperError = document.querySelector('#wallpaper-error');
 let requestedWallpaper;
 let fallbackWallpaper;
@@ -220,6 +480,232 @@ wallpaper.addEventListener('error', () => {
     }
     wallpaperError.hidden = false;
 });
+
+function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+}
+
+function spawnTouchRipple(x, y) {
+    const ripple = document.createElement('span');
+    ripple.className = 'touch-ripple';
+    ripple.style.left = `${x}px`;
+    ripple.style.top = `${y}px`;
+    document.body.append(ripple);
+    setTimeout(() => ripple.remove(), 560);
+}
+
+window.setPointer = function (nx, ny, active = true) {
+    pointer.hasExternalInput = true;
+    ensureMotionLoop();
+    if (!active) {
+        pointer.lastMovedAt = 0;
+        pointer.targetX = 0;
+        pointer.targetY = 0;
+        return;
+    }
+    const cx = clamp(Number(nx) || 0, -1, 1);
+    const cy = clamp(Number(ny) || 0, -1, 1);
+    if (Math.abs(cx - pointer.targetX) > 0.002 || Math.abs(cy - pointer.targetY) > 0.002) {
+        pointer.targetX = cx;
+        pointer.targetY = cy;
+        pointer.lastMovedAt = performance.now();
+    }
+};
+
+// Local mouse fallback for --preview window mode
+window.addEventListener('pointermove', event => {
+    if (pointer.hasExternalInput) return;
+    ensureMotionLoop();
+    const width = Math.max(1, innerWidth);
+    const height = Math.max(1, innerHeight);
+    pointer.targetX = clamp((event.clientX / width) * 2 - 1, -1, 1);
+    pointer.targetY = clamp((event.clientY / height) * 2 - 1, -1, 1);
+    pointer.lastMovedAt = performance.now();
+});
+
+window.setMotionConfig = function (config = {}) {
+    if (typeof config.parallaxEnabled === 'boolean') motionConfig.parallaxEnabled = config.parallaxEnabled;
+    if (Number.isFinite(config.parallaxStrength)) motionConfig.parallaxStrength = clamp(config.parallaxStrength, 0, 1.5);
+    if (typeof config.breatheEnabled === 'boolean') motionConfig.breatheEnabled = config.breatheEnabled;
+    if (Number.isFinite(config.breatheStrength)) motionConfig.breatheStrength = clamp(config.breatheStrength, 0, 1.5);
+    if (typeof config.lookAtEnabled === 'boolean') motionConfig.lookAtEnabled = config.lookAtEnabled;
+    if (Number.isFinite(config.lookAtStrength)) motionConfig.lookAtStrength = clamp(config.lookAtStrength, 0, 1.2);
+    if (typeof config.voiceMuted === 'boolean') motionConfig.voiceMuted = config.voiceMuted;
+    if (speech?.gain) {
+        speech.gain.gain.setTargetAtTime(motionConfig.voiceMuted ? 0 : 1, audioContext.currentTime, 0.015);
+    }
+    if (!motionConfig.lookAtEnabled && current?.internalModel?.focusController) {
+        current.internalModel.focusController.focus(0, 0);
+    }
+    ensureMotionLoop();
+};
+
+window.setMotionPaused = function (paused) {
+    const next = Boolean(paused);
+    if (powerPaused === next) return;
+    powerPaused = next;
+    if (current) current.autoUpdate = !powerPaused;
+    if (renderer?.ticker) {
+        if (powerPaused || !current) renderer.ticker.stop();
+        else renderer.ticker.start();
+    }
+    if (spineScene?.player) {
+        if (powerPaused) spineScene.player.pause();
+        else spineScene.player.play();
+    }
+    if (powerPaused) {
+        if (motionRafId) {
+            cancelAnimationFrame(motionRafId);
+            motionRafId = 0;
+        }
+    } else {
+        lastMotionTick = performance.now();
+        ensureMotionLoop();
+    }
+};
+
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+        if (motionRafId) {
+            cancelAnimationFrame(motionRafId);
+            motionRafId = 0;
+        }
+    } else {
+        lastMotionTick = performance.now();
+        ensureMotionLoop();
+    }
+});
+
+function characterEyeScreenAnchor() {
+    const width = character.clientWidth || innerWidth;
+    const height = character.clientHeight || innerHeight;
+    if (current && anchors) {
+        return {
+            x: current.x + anchors.x * current.scale.x,
+            y: current.y + anchors.eyesY * current.scale.y,
+            faceUnit: anchors.faceUnit * current.scale.y,
+        };
+    }
+    if (spineScene?.portrait) {
+        const { portrait, player } = spineScene;
+        const view = player.currentViewport;
+        return {
+            x: (portrait.x - view.x) * width / view.width,
+            y: (height - bottomInset) * (1 - (portrait.eyesY - view.y) / view.height),
+            faceUnit: (height - bottomInset) * 0.045 * framing.scale,
+        };
+    }
+    return {
+        x: width * (0.5 + framing.x),
+        y: height * (eyeLine + framing.y) - bottomInset,
+        faceUnit: height * 0.042 * framing.scale,
+    };
+}
+
+function stepMotionFrame(now) {
+    motionRafId = 0;
+    if (powerPaused || document.hidden) return;
+    const dt = lastMotionTick ? Math.min(0.08, Math.max(0.001, (now - lastMotionTick) / 1000)) : 0.016;
+    lastMotionTick = now;
+
+    // Idle decay back toward calm center when pointer hasn't moved recently
+    const idleSeconds = pointer.lastMovedAt ? (now - pointer.lastMovedAt) / 1000 : 99;
+    const activePointer = idleSeconds < 4.5;
+    const desiredX = activePointer ? pointer.targetX : 0;
+    const desiredY = activePointer ? pointer.targetY : 0;
+    const followRate = activePointer ? 5.2 : 1.6;
+    const alpha = 1 - Math.exp(-dt * followRate);
+    pointer.smoothX += (desiredX - pointer.smoothX) * alpha;
+    pointer.smoothY += (desiredY - pointer.smoothY) * alpha;
+
+    const width = Math.max(innerWidth, 1);
+    const height = Math.max(innerHeight, 1);
+    const pStrength = motionConfig.parallaxEnabled ? motionConfig.parallaxStrength : 0;
+    const bStrength = motionConfig.breatheEnabled ? motionConfig.breatheStrength : 0;
+
+    // 1. Background dynamic motion (parallax + slow cinema breathing)
+    if (!isOverlayPage) {
+        const bgRangeX = 19 * pStrength;
+        const bgRangeY = 11 * pStrength;
+        const driftRangeX = 4.6 * bStrength;
+        const driftRangeY = 3.0 * bStrength;
+        const breathAmp = 0.0085 * bStrength;
+
+        if (pStrength > 0.001 || bStrength > 0.001) {
+            motionTime += dt;
+            const t = motionTime;
+            const bgDx = -pointer.smoothX * bgRangeX + Math.sin(t * 0.19 + 0.7) * driftRangeX;
+            const bgDy = -pointer.smoothY * bgRangeY + Math.cos(t * 0.15) * driftRangeY;
+            const needX = 1 + (2 * (bgRangeX + driftRangeX)) / width;
+            const needY = 1 + (2 * (bgRangeY + driftRangeY)) / height;
+            const baseOverscan = Math.max(needX, needY) + breathAmp + 0.008;
+            const scale = baseOverscan + breathAmp * Math.sin(t * 0.27);
+            const nextBg = `translate3d(${bgDx.toFixed(2)}px, ${bgDy.toFixed(2)}px, 0) scale(${scale.toFixed(5)})`;
+            if (nextBg !== lastBgTransform) {
+                wallpaperMotion.style.transform = nextBg;
+                lastBgTransform = nextBg;
+            }
+        } else if (lastBgTransform !== '') {
+            wallpaperMotion.style.transform = '';
+            lastBgTransform = '';
+        }
+    }
+
+    // 2. Foreground character parallax layer (depth separation against wallpaper)
+    if (pStrength > 0.001) {
+        currentFgDx = pointer.smoothX * 9.5 * pStrength;
+        currentFgDy = pointer.smoothY * 5.0 * pStrength;
+        const nextChar = `translate3d(${currentFgDx.toFixed(2)}px, ${currentFgDy.toFixed(2)}px, 0)`;
+        if (nextChar !== lastCharTransform) {
+            characterMotion.style.transform = nextChar;
+            lastCharTransform = nextChar;
+        }
+    } else if (lastCharTransform !== '') {
+        currentFgDx = 0;
+        currentFgDy = 0;
+        characterMotion.style.transform = '';
+        lastCharTransform = '';
+    }
+
+    // 3. Live2D Cubism Look-At (eyes + head + subtle body angle via FocusController)
+    if (current?.internalModel?.focusController) {
+        const manager = current.internalModel.motionManager;
+        const inAction = Boolean(manager?.state?.currentGroup && manager.state.currentGroup !== 'Idle');
+        const targetWeight = !motionConfig.lookAtEnabled ? 0 :
+                             !activePointer ? 0 :
+                             inAction ? 0.22 : 1.0;
+        const weightAlpha = 1 - Math.exp(-dt * (targetWeight > pointer.gazeWeight ? 4.0 : 2.2));
+        pointer.gazeWeight += (targetWeight - pointer.gazeWeight) * weightAlpha;
+
+        if (pointer.gazeWeight > 0.005 && motionConfig.lookAtStrength > 0.005) {
+            const eye = characterEyeScreenAnchor();
+            const px = (pointer.smoothX * 0.5 + 0.5) * width;
+            const py = (pointer.smoothY * 0.5 + 0.5) * height;
+            const rx = (px - eye.x) / Math.max(width * 0.42, 240);
+            const ry = (py - eye.y) / Math.max(height * 0.42, 200);
+            const strength = motionConfig.lookAtStrength * pointer.gazeWeight;
+            const fx = Math.tanh(rx * 1.15) * strength;
+            const fy = Math.tanh(-ry * 1.15) * strength;
+            current.internalModel.focusController.focus(fx, fy);
+        } else {
+            current.internalModel.focusController.focus(0, 0);
+        }
+    }
+
+    const tracking = (pStrength || (current && motionConfig.lookAtEnabled)) &&
+        (activePointer || Math.abs(pointer.smoothX) + Math.abs(pointer.smoothY) > 0.0001 ||
+         (current && pointer.gazeWeight > 0.005));
+    if ((!isOverlayPage && bStrength) || tracking) {
+        motionRafId = requestAnimationFrame(stepMotionFrame);
+    }
+}
+
+function ensureMotionLoop() {
+    if (motionRafId || powerPaused || document.hidden) return;
+    lastMotionTick = performance.now();
+    motionRafId = requestAnimationFrame(stepMotionFrame);
+}
+ensureMotionLoop();
 
 window.startRuntimeCheck = async function (token, url, playSample) {
     const probe = {
@@ -314,10 +800,7 @@ window.runtimeCheck = function () {
 
 function frameModel() {
     if (spineScene) frameSpine(spineScene);
-    if (!current) {
-        positionBubble();
-        return;
-    }
+    if (!current) return;
     renderer.renderer.resolution = window.devicePixelRatio || 1;
     renderer.renderer.resize(character.clientWidth, character.clientHeight);
     const { width, height } = renderer.screen;
@@ -330,9 +813,8 @@ function frameModel() {
     current.scale.set(scale);
     current.position.set(width * (0.5 + framing.x) - x * scale,
                          height * (targetY + framing.y) - y * scale - bottomInset);
-    positionBubble();
 }
-window.addEventListener('resize', frameModel);
+window.addEventListener('resize', () => { frameModel(); ensureMotionLoop(); });
 
 function watchPixelRatio() {
     const resolution = window.devicePixelRatio || 1;
@@ -409,9 +891,10 @@ function hideRigMarkers(model) {
     const lips = lipIds.map(name => indicesByName.indexOf(name)).filter(index => index >= 0);
     internal.on('beforeModelUpdate', () => {
         paintVoiceFace(model, core);
-        if (speech?.model === model || desktopVoice.active) {
-            const level = speech?.model === model ? voiceLevel() : desktopVoiceLevel();
-            if (speech?.model !== model && level > 0.01) {
+        const speakingWithAudio = speech?.model === model && Boolean(speech.analyser);
+        if (speakingWithAudio || desktopVoice.active) {
+            const level = speakingWithAudio ? voiceLevel() : desktopVoiceLevel();
+            if (!speakingWithAudio && level > 0.01) {
                 const motion = desktopVoice.mouth;
                 const time = ((performance.now() - desktopVoice.started) / 1000) % (motion?.duration || 1);
                 for (const curve of motion?.curves || []) {
@@ -607,6 +1090,12 @@ function hitSpine({ player }, x, y) {
     return false;
 }
 
+function detectHitZone(y) {
+    const eye = characterEyeScreenAnchor();
+    if (y <= eye.y + eye.faceUnit * 2.2) return 'head';
+    return 'body';
+}
+
 function showActionNotice(text) {
     clearTimeout(noticeTimeout);
     notice.textContent = text;
@@ -617,72 +1106,35 @@ function showActionNotice(text) {
     }, 3000);
 }
 
-function spineAction(scene) {
+function spineAction(scene, { silent = false, allowInterrupt = true, zone } = {}) {
     const { player, idle } = scene;
     const state = player.animationState;
-    if (state.getCurrent(0)?.animation !== idle) return;
+    if (!allowInterrupt && state.getCurrent(0)?.animation !== idle) return false;
     const eligible = player.skeleton.data.animations.filter(clip =>
         clip !== idle && clip.duration > 0.1 && !/^(?:t_|fx_|ui_)/i.test(clip.name) &&
         !/(?:^|_)(?:idle|loop|start|end|enter|exit|transition)(?:$|_)|\d$/i.test(clip.name)
     );
     const body = eligible.filter(clip => /^b_/i.test(clip.name));
-    const pool = body.length ? body : eligible;
+    const all = body.length ? body : eligible;
+    const head = /head|face|diantou|yaotou|sikao|weixiao|kaixin|liaofa|famo|haixiu|chijing|jingya/i;
+    const gentle = /diantou|sikao|zhengli|anfu|weixiao|liaofa|famo|tanqi|hecha|kanshou/i;
+    const preferred = all.filter(clip => zone === 'idle' ? gentle.test(clip.name) :
+        zone && head.test(clip.name) === (zone === 'head'));
+    const pool = preferred.length ? preferred : all;
     const alternate = pool.filter(clip => clip.name !== scene.lastAction);
     const options = alternate.length ? alternate : pool;
     const action = options[Math.floor(Math.random() * options.length)];
     if (!action || !idle) {
-        showActionNotice('此造型暂无可用的互动动作。');
-        return;
+        if (!silent) showActionNotice('此造型暂无可用的互动动作。');
+        return false;
     }
     scene.lastAction = action.name;
     // Only switch the track. SpinePlayer.setAnimation also changes the camera.
-    state.setAnimation(0, action.name, false);
-    state.addAnimation(0, idle.name, true, 0);
-}
-
-function positionBubble() {
-    if (!speech || bubble.hidden) return;
-    const width = character.clientWidth;
-    const height = character.clientHeight;
-    let x = width * (0.5 + framing.x);
-    let y = height * (0.324 + framing.y) - bottomInset;
-    if (current && anchors) {
-        x = current.x + anchors.x * current.scale.x;
-        y = current.y + anchors.eyesY * current.scale.y;
-    } else if (spineScene?.portrait) {
-        const { portrait, player } = spineScene;
-        const view = player.currentViewport;
-        x = (portrait.x - view.x) * width / view.width;
-        y = (height - bottomInset) * (1 - (portrait.eyesY - view.y) / view.height);
-    }
-    const gap = Math.min(height * 0.16 * framing.scale, width * 0.19);
-    const edge = Math.max(18, Math.min(76, width * 0.06));
-    // Measure the full paragraph before moving it so typing does not move the bubble.
-    bubble.style.left = '0px';
-    const bubbleWidth = bubble.offsetWidth;
-    const bubbleHeight = bubble.offsetHeight;
-    const right = x + gap;
-    const floor = height - bottomInset - bubbleHeight - 10;
-    const edgeZone = Math.max(gap + edge, width * 0.16);
-    const nearEdge = Math.min(x, width - x) < edgeZone || right + bubbleWidth > width - edge;
-    if (!nearEdge) {
-        bubble.dataset.placement = 'right';
-        bubble.style.left = `${right}px`;
-        bubble.style.top = `${Math.max(10, Math.min(y + height * 0.06, floor))}px`;
-        return;
-    }
-
-    const left = Math.max(edge, Math.min(x - bubbleWidth / 2, width - bubbleWidth - edge));
-    const belowFace = y + height * 0.20 * framing.scale;
-    const lowerBody = y + height * 0.45 * framing.scale;
-    const above = belowFace > floor;
-    const top = above
-        ? Math.max(10, y - height * 0.18 * framing.scale - bubbleHeight)
-        : Math.max(10, belowFace, Math.min(lowerBody - bubbleHeight / 2, floor));
-    bubble.dataset.placement = above ? 'above' : 'lower';
-    bubble.style.left = `${left}px`;
-    bubble.style.top = `${top}px`;
-    bubble.style.setProperty('--speech-tail-x', `${Math.min(bubbleWidth - 12, Math.max(12, x - left))}px`);
+    const actionEntry = state.setAnimation(0, action.name, false);
+    if (actionEntry) actionEntry.mixDuration = 0.35;
+    const idleEntry = state.addAnimation(0, idle.name, true, 0);
+    if (idleEntry) idleEntry.mixDuration = 0.45;
+    return true;
 }
 
 async function readySpeechAudio() {
@@ -702,17 +1154,56 @@ async function decodeVoice(url, context) {
     return context.decodeAudioData(bytes);
 }
 
+function estimateSilentDuration(text) {
+    const paragraphs = captionParagraphs(text || '');
+    const chars = paragraphs.reduce((acc, p) => acc + [...captionCharacters.segment(p)].length, 0);
+    return clamp(chars * 0.145 + paragraphs.length * 0.65, 2.6, 60);
+}
+
 async function prepareSpeech(line) {
     if (!line) return null;
+    const muted = Boolean(line.muted || motionConfig.voiceMuted || !line.url);
+    if (muted) {
+        if (!line.text) return null;
+        return {
+            buffer: null,
+            duration: estimateSilentDuration(line.text),
+            text: line.text,
+            speaker: line.speaker || characterMeta.name,
+            sub: line.sub ?? characterMeta.sub,
+            mood: line.mood,
+            pose: line.pose,
+            face: line.face,
+        };
+    }
     try {
         await readySpeechAudio();
+        const buffer = await decodeVoice(line.url, audioContext);
         return {
-            buffer: await decodeVoice(line.url, audioContext), text: line.text,
-            mood: line.mood, pose: line.pose, face: line.face,
+            buffer,
+            duration: buffer.duration,
+            text: line.text,
+            speaker: line.speaker || characterMeta.name,
+            sub: line.sub ?? characterMeta.sub,
+            mood: line.mood,
+            pose: line.pose,
+            face: line.face,
         };
     } catch (error) {
         logRuntimeEvent('互动语音读取或解码失败');
         console.warn('L2D voice', error);
+        if (line.text) {
+            return {
+                buffer: null,
+                duration: estimateSilentDuration(line.text),
+                text: line.text,
+                speaker: line.speaker || characterMeta.name,
+                sub: line.sub ?? characterMeta.sub,
+                mood: line.mood,
+                pose: line.pose,
+                face: line.face,
+            };
+        }
         return null;
     }
 }
@@ -720,13 +1211,31 @@ async function prepareSpeech(line) {
 const captionCharacters = new Intl.Segmenter('zh', { granularity: 'grapheme' });
 
 function captionParagraphs(text) {
-    return text.replace(/<br\s*\/?\s*>/gi, '\n')
+    return String(text || '').replace(/<br\s*\/?\s*>/gi, '\n')
         .split(/\r\n?|[\n\u2028\u2029]/)
         .map(line => line.trim()).filter(Boolean);
 }
 
 function captionSchedule(text, duration) {
-    const paragraphs = captionParagraphs(text);
+    // Fit two lines per page, favouring a break at the end of a clause.
+    const font = parseFloat(getComputedStyle(subtitleText).fontSize) || 20;
+    const capacity = 2 * Math.max(6, Math.floor(Math.min(820, innerWidth * 0.8) / (font * 1.07)) - 1);
+    const paragraphs = [];
+    for (const paragraph of captionParagraphs(text)) {
+        const glyphs = Array.from(captionCharacters.segment(paragraph), item => item.segment);
+        let start = 0;
+        while (glyphs.length - start > capacity) {
+            const limit = start + capacity;
+            let end = limit;
+            while (end > start + capacity * 0.55 && !/[。！？；，、….,!?\s]/u.test(glyphs[end - 1])) end--;
+            if (end <= start + capacity * 0.55) end = limit;
+            while (end < glyphs.length && /[。！？；，、….”’」』）]/u.test(glyphs[end])) end++;
+            paragraphs.push(glyphs.slice(start, end).join('').trim());
+            start = end;
+        }
+        if (start < glyphs.length) paragraphs.push(glyphs.slice(start).join('').trim());
+    }
+    if (!paragraphs.length) return [];
     const weights = paragraphs.map(part => [...captionCharacters.segment(part)].length + 3);
     const total = weights.reduce((sum, weight) => sum + weight, 0);
     let start = 0;
@@ -738,38 +1247,60 @@ function captionSchedule(text, duration) {
     });
 }
 
-function showCaption(line, text) {
-    const fragment = document.createDocumentFragment();
-    const glyphs = [];
-    for (const { segment } of captionCharacters.segment(text)) {
-        const span = document.createElement('span');
-        span.className = 'unrevealed';
-        span.textContent = segment;
-        fragment.append(span);
-        glyphs.push(span);
+function updateSubtitleSpeaker(name, sub) {
+    const cleanName = (name || '').trim();
+    const cleanSub = (sub || '').trim();
+    subtitleSpeaker.hidden = !cleanName;
+    subtitleSpeakerName.textContent = cleanName;
+    const showSub = Boolean(cleanSub && cleanSub.toLowerCase() !== cleanName.toLowerCase());
+    subtitleSpeakerSub.hidden = !showSub;
+    subtitleSpeakerSub.textContent = showSub ? cleanSub : '';
+}
+
+function showCaption(line, text, crossfade = false) {
+    const build = () => {
+        if (speech !== line) return;
+        const fragment = document.createDocumentFragment();
+        const glyphs = [];
+        for (const { segment } of captionCharacters.segment(text)) {
+            const span = document.createElement('span');
+            span.className = 'glyph';
+            span.textContent = segment;
+            fragment.append(span);
+            glyphs.push(span);
+        }
+        subtitleText.replaceChildren(fragment);
+        line.glyphs = glyphs;
+        line.revealed = 0;
+        subtitleText.classList.remove('paging');
+    };
+    if (crossfade) {
+        subtitleText.classList.add('paging');
+        clearTimeout(line.pageTimer);
+        line.pageTimer = setTimeout(build, 140);
+    } else {
+        build();
     }
-    bubble.replaceChildren(fragment);
-    line.glyphs = glyphs;
-    line.revealed = 0;
-    positionBubble();
 }
 
 function tickCaption(line) {
     if (speech !== line) return;
-    const elapsed = Math.max(0, audioContext.currentTime - line.startedAt);
+    const elapsed = Math.max(0, (performance.now() - line.startedPerf) / 1000);
     while (line.page + 1 < line.pages.length && elapsed >= line.pages[line.page + 1].start) {
         line.page++;
-        showCaption(line, line.pages[line.page].text);
+        showCaption(line, line.pages[line.page].text, true);
     }
     const page = line.pages[line.page];
-    const typingTime = Math.max(0.015, Math.min(page.length * 0.84, line.glyphs.length * 0.045));
-    const count = Math.min(line.glyphs.length,
-        1 + Math.floor((elapsed - page.start) / typingTime * line.glyphs.length));
-    while (line.revealed < count) line.glyphs[line.revealed++].classList.remove('unrevealed');
+    if (line.glyphs && line.glyphs.length) {
+        const typingTime = Math.max(0.05, Math.min(page.length * 0.80, line.glyphs.length * 0.048));
+        const count = Math.min(line.glyphs.length,
+            1 + Math.floor((elapsed - page.start) / typingTime * line.glyphs.length));
+        while (line.revealed < count) line.glyphs[line.revealed++].classList.add('revealed');
+    }
     line.captionFrame = requestAnimationFrame(() => tickCaption(line));
 }
 
-const FACE_FADE_MS = 210;
+const FACE_FADE_MS = 260;
 const spineVoiceExpressions = {
     warm: ['e_kaixin', 'e_lianhong'],
     curious: ['e_chijing'],
@@ -850,54 +1381,143 @@ function stopVoiceFace(line) {
     }
 }
 
+function hideSubtitleSmooth(immediate = false) {
+    clearTimeout(subtitleDwellTimer);
+    clearTimeout(subtitleHideTimer);
+    subtitleBox.classList.remove('visible');
+    if (immediate) {
+        subtitleBox.hidden = true;
+        subtitleText.replaceChildren();
+        return;
+    }
+    subtitleHideTimer = setTimeout(() => {
+        if (!speech) {
+            subtitleBox.hidden = true;
+            subtitleText.replaceChildren();
+        }
+    }, 420);
+}
+
+function finishSpeechGracefully(line) {
+    if (speech !== line) return;
+    clearTimeout(line.pageTimer);
+    if (line.pages.length && subtitleText.textContent !== line.pages.at(-1).text) {
+        showCaption(line, line.pages.at(-1).text);
+    }
+    // Reveal any remaining characters smoothly before dwelling
+    if (line.glyphs) {
+        while (line.revealed < line.glyphs.length) {
+            line.glyphs[line.revealed++].classList.add('revealed');
+        }
+    }
+    stopVoiceFace(line);
+    cancelAnimationFrame(line.captionFrame);
+    clearTimeout(line.silentTimer);
+    if (line.source) {
+        line.source.onended = null;
+        try { line.source.stop(); } catch {}
+        line.source.disconnect();
+        line.analyser?.disconnect();
+        line.gain?.disconnect();
+    }
+    speech = undefined;
+    clearTimeout(subtitleDwellTimer);
+    subtitleDwellTimer = setTimeout(() => {
+        if (!speech) hideSubtitleSmooth(false);
+    }, 1150);
+}
+
 function beginSpeech(prepared, model, spineModel) {
     if (!prepared) return;
-    const source = audioContext.createBufferSource();
-    const analyser = audioContext.createAnalyser();
-    analyser.fftSize = 512;
-    source.buffer = prepared.buffer;
-    source.connect(analyser);
-    analyser.connect(audioContext.destination);
+    endSpeech(true);
+    clearTimeout(subtitleDwellTimer);
+    clearTimeout(subtitleHideTimer);
+
+    let source = null;
+    let analyser = null;
+    let gain = null;
+    let samples = null;
+    if (prepared.buffer) {
+        source = audioContext.createBufferSource();
+        analyser = audioContext.createAnalyser();
+        analyser.fftSize = 512;
+        source.buffer = prepared.buffer;
+        source.connect(analyser);
+        gain = audioContext.createGain();
+        gain.gain.value = motionConfig.voiceMuted ? 0 : 1;
+        analyser.connect(gain);
+        gain.connect(audioContext.destination);
+        samples = new Float32Array(analyser.fftSize);
+    }
+
     const line = {
-        source, analyser, model, spine: spineModel,
-        samples: new Float32Array(analyser.fftSize), level: 0,
+        source, analyser, gain, model, spine: spineModel,
+        samples, level: 0,
+        startedPerf: performance.now(),
+        pages: captionSchedule(prepared.text, prepared.duration),
+        page: 0,
     };
     speech = line;
-    line.pages = captionSchedule(prepared.text, prepared.buffer.duration);
-    line.page = 0;
-    source.onended = () => {
-        if (speech === line) {
-            logRuntimeEvent('互动语音播放结束');
-            endSpeech();
-        }
-    };
-    line.startedAt = audioContext.currentTime;
-    source.start(line.startedAt);
-    logRuntimeEvent('互动语音已提交播放（Web Audio：' + audioContext.state + '）');
+
+    if (source) {
+        source.onended = () => {
+            if (speech === line) {
+                logRuntimeEvent('互动语音播放结束');
+                finishSpeechGracefully(line);
+            }
+        };
+        line.startedAt = audioContext.currentTime;
+        source.start(line.startedAt);
+        logRuntimeEvent('互动语音已提交播放（Web Audio：' + audioContext.state + '）');
+    } else {
+        logRuntimeEvent('静音互动字幕开始显示');
+        line.silentTimer = setTimeout(() => {
+            if (speech === line) finishSpeechGracefully(line);
+        }, Math.round(prepared.duration * 1000));
+    }
+
     startVoiceFace(line, prepared);
     if (line.pages.length) {
-        bubble.hidden = false;
-        showCaption(line, line.pages[0].text);
-        tickCaption(line);
+        updateSubtitleSpeaker(prepared.speaker, prepared.sub);
+        subtitleBox.hidden = false;
+        showCaption(line, line.pages[0].text, false);
+        requestAnimationFrame(() => {
+            if (speech === line) subtitleBox.classList.add('visible');
+        });
+        line.captionFrame = requestAnimationFrame(() => tickCaption(line));
     }
 }
 
-function endSpeech() {
+function endSpeech(immediate = false) {
     const line = speech;
     speech = undefined;
-    bubble.hidden = true;
-    bubble.replaceChildren();
-    if (!line) return;
-    stopVoiceFace(line);
-    cancelAnimationFrame(line.captionFrame);
-    line.source.onended = null;
-    try { line.source.stop(); } catch {}
-    line.source.disconnect();
-    line.analyser.disconnect();
+    clearTimeout(subtitleDwellTimer);
+    if (line) {
+        stopVoiceFace(line);
+        cancelAnimationFrame(line.captionFrame);
+        clearTimeout(line.silentTimer);
+        clearTimeout(line.pageTimer);
+        if (line.source) {
+            const release = () => {
+                line.source.disconnect();
+                line.analyser.disconnect();
+                line.gain.disconnect();
+            };
+            line.source.onended = release;
+            const now = audioContext.currentTime;
+            line.gain.gain.setTargetAtTime(0, now, 0.012);
+            try { line.source.stop(now + 0.06); } catch { release(); }
+        }
+    }
+    hideSubtitleSmooth(immediate);
 }
 
+window.stopSpeech = function () {
+    endSpeech(false);
+};
+
 function voiceLevel() {
-    if (!speech) return 0;
+    if (!speech || !speech.analyser || !speech.samples) return 0;
     speech.analyser.getFloatTimeDomainData(speech.samples);
     let energy = 0;
     for (const sample of speech.samples) energy += sample * sample;
@@ -909,7 +1529,7 @@ function voiceLevel() {
 
 function animateSpineMouth(player) {
     if (spineScene?.player !== player) return;
-    const speaking = speech?.spine === spineScene;
+    const speaking = speech?.spine === spineScene && Boolean(speech.analyser);
     const followingAudio = speaking || desktopVoice.active;
     if (!followingAudio && !spineScene.mouthFollowingAudio) return;
     spineScene.mouthFollowingAudio = followingAudio && Boolean(spineScene.closedMouth);
@@ -930,27 +1550,39 @@ function animateSpineMouth(player) {
 }
 
 window.clickCharacter = function (x, y) {
-    if (!activeModelUrl || activeModelUrl !== desired || pendingAction || speech) return;
+    if (!activeModelUrl || activeModelUrl !== desired) return null;
+    const now = performance.now();
+    if (now - lastClickAt < 260) return null;
     if (spineScene) {
-        if (spineScene.player.animationState.getCurrent(0)?.animation !== spineScene.idle ||
-            !hitSpine(spineScene, x, y)) return;
+        if (!hitSpine(spineScene, x, y)) return null;
     } else {
-        if (!current || !hitCubism(current, x, y)) return;
-        const manager = current.internalModel.motionManager;
-        if (manager.state.currentGroup && manager.state.currentGroup !== 'Idle') return;
+        if (!current || !hitCubism(current, x - currentFgDx, y - currentFgDy)) return null;
     }
-    logRuntimeEvent('角色点击已命中');
+    lastClickAt = now;
+    const zone = detectHitZone(y - currentFgDy);
+    spawnTouchRipple(x, y);
+    logRuntimeEvent(`角色点击已命中（${zone === 'head' ? '头部' : '身体'}）`);
     const token = ++actionToken;
-    pendingAction = { token, model: current, spine: spineScene };
-    return { token, spine: Boolean(spineScene) };
+    endSpeech(false);
+    pendingAction = { token, model: current, spine: spineScene, zone };
+    return { token, spine: Boolean(spineScene), zone };
 };
 
-async function prepareCubismAction(model, url) {
+window.beginManualInteraction = function () {
+    const zone = "body";
+    if (!activeModelUrl || activeModelUrl !== desired) return null;
+    const token = ++actionToken;
+    endSpeech(false);
+    pendingAction = { token, model: current, spine: spineScene, zone };
+    return { token, spine: Boolean(spineScene), zone: 'body' };
+};
+
+async function prepareCubismAction(model, url, fadeIn = 0.45, fadeOut = 0.50) {
     if (!url) return null;
     const manager = model.internalModel.motionManager;
     const group = 'DeskInteraction:' + url;
     if (!manager.definitions[group]) {
-        manager.definitions[group] = [{ File: url }];
+        manager.definitions[group] = [{ File: url, FadeInTime: fadeIn, FadeOutTime: fadeOut }];
         manager.motionGroups[group] = [];
     }
     const clip = await manager.loadMotion(group, 0);
@@ -960,6 +1592,8 @@ async function prepareCubismAction(model, url) {
         return false;
     }
     clip.setIsLoop(false);
+    clip.setFadeInTime?.(fadeIn);
+    clip.setFadeOutTime?.(fadeOut);
     return group;
 }
 
@@ -968,14 +1602,14 @@ window.playCharacterAction = async function (token, url, line) {
     const request = pendingAction;
     if (!line) logRuntimeEvent('本次互动没有可用本地语音');
     try {
-        const motion = request.spine ? null : prepareCubismAction(request.model, url).catch(error => {
+        const motion = request.spine ? null : prepareCubismAction(request.model, url, 0.45, 0.50).catch(error => {
             console.warn('L2D interaction', error);
             return null;
         });
         const [prepared, group] = await Promise.all([prepareSpeech(line), motion]);
         if (pendingAction !== request) return;
         if (request.spine) {
-            spineAction(request.spine);
+            spineAction(request.spine, { zone: request.zone, silent: Boolean(prepared), allowInterrupt: true });
         } else {
             try {
                 const played = group && await request.model.motion(group, 0, PIXI.live2d.MotionPriority.FORCE);
@@ -986,12 +1620,55 @@ window.playCharacterAction = async function (token, url, line) {
                 console.warn('L2D interaction', error);
             }
         }
-        if (pendingAction === request) beginSpeech(prepared, request.model, request.spine);
+        if (pendingAction === request && prepared) {
+            beginSpeech(prepared, request.model, request.spine);
+        }
     } catch (error) {
         logRuntimeEvent('角色互动执行失败');
         console.warn('Character interaction', error);
     } finally {
         if (pendingAction === request) pendingAction = undefined;
+    }
+};
+
+window.playAmbientMotion = async function (url) {
+    if (powerPaused || document.hidden || !activeModelUrl || activeModelUrl !== desired) return;
+    if (pendingAction || speech) return;
+    if (spineScene) {
+        spineAction(spineScene, { zone: 'idle', silent: true, allowInterrupt: false });
+        return;
+    }
+    if (!current || !url) return;
+    const manager = current.internalModel.motionManager;
+    if (manager.state.currentGroup && manager.state.currentGroup !== 'Idle') return;
+    try {
+        const model = current;
+        const group = await prepareCubismAction(model, url, 0.70, 0.70);
+        if (!group || current !== model || powerPaused || pendingAction || speech) return;
+        await model.motion(group, 0, PIXI.live2d.MotionPriority.NORMAL);
+    } catch (error) {
+        console.warn('Ambient motion', error);
+    }
+};
+
+window.triggerPreviewMotion = async function (url) {
+    if (!activeModelUrl || activeModelUrl !== desired) return;
+    if (spineScene) {
+        spineAction(spineScene, { silent: false, allowInterrupt: true });
+        return;
+    }
+    if (!current || !url) {
+        showActionNotice('此造型暂无可预览的本地动作。');
+        return;
+    }
+    try {
+        const model = current;
+        const group = await prepareCubismAction(model, url, 0.40, 0.45);
+        if (group && current === model) {
+            await model.motion(group, 0, PIXI.live2d.MotionPriority.FORCE);
+        }
+    } catch (error) {
+        console.warn('Preview motion', error);
     }
 };
 
@@ -1009,7 +1686,13 @@ window.setWallpaperLayout = function (layout = {}) {
 };
 
 window.setScene = async function (scene) {
+    if (typeof scene.motionPaused === "boolean") window.setMotionPaused(scene.motionPaused);
+    if (scene.motionConfig) window.setMotionConfig(scene.motionConfig);
+    if (typeof scene.characterName === 'string') characterMeta.name = scene.characterName;
+    if (typeof scene.characterSub === 'string') characterMeta.sub = scene.characterSub;
+
     wallpaper.hidden = Boolean(scene.hideWallpaper || scene.overlayOnly);
+    stageVignette.hidden = wallpaper.hidden;
     if (scene.overlayOnly) {
         document.documentElement.style.background = document.body.style.background = 'transparent';
         systemBackground.hidden = true;
@@ -1017,10 +1700,10 @@ window.setScene = async function (scene) {
     } else if (wallpaper.hidden) {
         setWallpaper('', '');
         wallpaperError.hidden = true;
-        window.setSystemBackground(scene.systemBackground || {color: '#201b16'});
+        window.setSystemBackground(scene.systemBackground || {color: '#1b1714'});
     } else {
         systemBackground.hidden = true;
-        document.body.style.backgroundColor = '#201b16';
+        document.body.style.backgroundColor = '#1b1714';
         window.setWallpaperLayout(scene.wallpaperLayout);
         setWallpaper(scene.wallpaper, scene.fallbackWallpaper);
     }
@@ -1039,6 +1722,8 @@ window.setScene = async function (scene) {
         if (changed) frameModel();
         return;
     }
+
+    const hadModel = Boolean(current || spineScene);
     window.paintedModel = null;
     desired = scene.model;
     diag.url=desired;
@@ -1049,16 +1734,25 @@ window.setScene = async function (scene) {
     }
     activeModelUrl = undefined;
     pendingAction = undefined;
-    endSpeech();
+    endSpeech(true);
     voiceFace = undefined;
     clearTimeout(noticeTimeout);
     const request = ++requestId;
     notice.hidden = true;
 
+    // Leave the old outfit visible while the new model loads.
+    async function fadePrevious() {
+        if (hadModel && !powerPaused) {
+            character.classList.add('fading');
+            await new Promise(resolve => setTimeout(resolve, 280));
+        }
+    }
+
     if (!desired) {
         removeSpine(spineScene);
         spineScene = undefined;
         parkCubism();
+        character.classList.remove('fading');
         notice.textContent = "暂无角色模型。请在「人物 → UTTU 人物」中下载角色。";
         notice.hidden = Boolean(scene.characterHidden);
         return;
@@ -1066,7 +1760,10 @@ window.setScene = async function (scene) {
 
     function markPainted() {
         requestAnimationFrame(() => requestAnimationFrame(() => {
-            if (request === requestId) window.paintedModel = scene.model;
+            if (request === requestId) {
+                window.paintedModel = scene.model;
+                character.classList.remove('fading');
+            }
         }));
     }
     let model;
@@ -1075,6 +1772,7 @@ window.setScene = async function (scene) {
             if (!window.spine?.SpinePlayer) throw new Error('Missing Spine Player');
             diag.phase='创建 Spine 播放器并加载资源';
             const prepared = await playSpine(scene.model);
+            if (request === requestId) await fadePrevious();
             if (request !== requestId) {
                 removeSpine(prepared);
                 return;
@@ -1090,9 +1788,9 @@ window.setScene = async function (scene) {
             spineScene = prepared;
             activeModelUrl = scene.model;
             prepared.layer.style.visibility = 'visible';
+            if (powerPaused) prepared.player.pause();
             diag.phase='Spine 已加载';
             modelHealth = prepared.idle ? '正常：Spine 造型与待机动画已加载' : '警告：Spine 造型缺少待机动画';
-            positionBubble();
             markPainted();
             return;
         }
@@ -1126,7 +1824,10 @@ window.setScene = async function (scene) {
             return;
         }
         idleMotion?.setIsLoop(true);
-        const idlePlaying = await model.motion('Idle', 0, PIXI.live2d.MotionPriority.FORCE);
+        idleMotion?.setFadeInTime?.(0.55);
+        idleMotion?.setFadeOutTime?.(0.45);
+        const idlePlaying = await model.motion('Idle', 0, PIXI.live2d.MotionPriority.IDLE);
+        if (request === requestId) await fadePrevious();
         if (request !== requestId) {
             model.destroy();
             return;
@@ -1141,6 +1842,8 @@ window.setScene = async function (scene) {
         renderer.stage.addChild(model);
         current?.destroy();
         current = model;
+        current.autoUpdate = !powerPaused;
+        ensureMotionLoop();
         activeModelUrl = scene.model;
         anchors = nextAnchors;
         diag.phase='Cubism 已加载';
@@ -1151,13 +1854,14 @@ window.setScene = async function (scene) {
         removeSpine(spineScene);
         spineScene = undefined;
         if (!renderer.view.isConnected) character.append(renderer.view);
-        renderer.start();
+        if (!powerPaused) renderer.start();
         markPainted();
     } catch (error) {
         if (request !== requestId) {
             model?.destroy();
             return;
         }
+        character.classList.remove('fading');
         const reason=String(error?.message||error);
         reportFailure(diag.phase+' | '+reason+' | '+(error?.stack?.split('\n')[1]||''));
         diag.phase+='失败';
@@ -1174,8 +1878,3 @@ window.setScene = async function (scene) {
 };
 </script>
 </html>
-
-
-
-
-
