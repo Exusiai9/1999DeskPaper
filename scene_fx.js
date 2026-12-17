@@ -4,26 +4,10 @@ movie.muted = movie.loop = movie.playsInline = true;
 movie.hidden = true;
 movie.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover';
 wallpaperMotion.append(movie);
-const light = document.createElement('div');
 const weatherLayer = document.createElement('canvas');
-for (const node of [light, weatherLayer]) {
-    node.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
-    if (!isOverlayPage) stageVignette.before(node);
-}
+weatherLayer.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
+if (!isOverlayPage) stageVignette.before(weatherLayer);
 let ambience = {}, voiceVolume = 1, drawWeather = null, lastWeather = 0;
-function updateLight() {
-    const h = new Date().getHours();
-    const period = ambience.lighting === '跟随系统'
-        ? (h < 5 || h >= 20 ? '夜晚' : h < 8 ? '晨曦' : h < 17 ? '白昼' : '黄昏')
-        : ambience.lighting;
-    light.style.background = ({
-        晨曦: 'linear-gradient(125deg,#ffca8855,transparent 70%)',
-        白昼: 'radial-gradient(ellipse at 25% 0%,#fff1cf26,transparent 73%)',
-        黄昏: 'linear-gradient(115deg,#ff953c55,#632c4c33)',
-        夜晚: 'linear-gradient(#0c183879,#12112988)'
-    })[period] || 'transparent';
-}
-if (!isOverlayPage) setInterval(updateLight, 60000);
 function setWeather(kind) {
     drawWeather = null;
     weatherLayer.hidden = !kind || kind === '原景';
@@ -79,7 +63,6 @@ function applyAtmosphere(cfg, hidden) {
     const previous = ambience;
     ambience = next;
     if (previous.weather !== next.weather) setWeather(next.weather);
-    updateLight();
     if (previous.video !== next.video) {
         movie.hidden = true;
         if (next.video) movie.src = next.video;

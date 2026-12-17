@@ -5,19 +5,24 @@ from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFormLayout, QHBoxLayout,
     QLabel, QPushButton, QSlider, QCheckBox)
-from library import PanelDialog, PanelCombo
+from library import PanelDialog, PanelCombo, submit
+import bgm
 from desktop_audio import CoreAudio
 
 AUDIO = "音频 (*.ogg *.opus *.mp3 *.flac *.wav *.m4a)"
 DEFAULTS = dict(tracks=[], index=0, loop=False, autoplay=False, ambient="", video="",
                 music=35, environment=20, voice=100, duck=True, other=False,
-                weather="原景", lighting="原色", pause_full=True)
+                weather="原景", pause_full=True)
 
 
 class Atmosphere:
     def __init__(self, desk):
         self.desk = desk
         self.cfg = desk.state["atmosphere"] = {**DEFAULTS, **desk.state.get("atmosphere", {})}
+        self.cfg.pop("lighting", None)
+        self.cfg["tracks"] = list(self.cfg["tracks"])
+        self.downloading = False
+        self.refresh_tracks = None
         self.playing = self.cfg["autoplay"]
         self.players = {}
         self.sources = {}
@@ -45,7 +50,7 @@ class Atmosphere:
     def visual(self):
         c = self.cfg
         return dict(video=QUrl.fromLocalFile(c["video"]).toString() if c["video"] else "",
-                    weather=c["weather"], lighting=c["lighting"], voice=c["voice"]/100)
+                    weather=c["weather"], voice=c["voice"]/100)
 
     def set(self, key, value):
         self.cfg[key] = value
@@ -148,6 +153,37 @@ class Atmosphere:
                 self.list.setCurrentIndex(c["index"] % len(tracks))
                 self.list.blockSignals(False)
 
+    def download_music(self):
+        if self.downloading:
+            return
+        self.downloading = True
+        self.download.setEnabled(False)
+        self.download.setText("下载中…")
+        self.message = ""
+
+        def finished(result, error):
+            self.downloading = False
+            paths, errors = ([], [error]) if error else result
+            c = self.cfg
+            known = {Path(item) for item in c["tracks"]}
+            added = [item for item in paths if Path(item) not in known]
+            c["tracks"].extend(added)
+            c["bgm_ready"] = not errors
+            self.desk.save_scene()
+            if self.refresh_tracks:
+                self.refresh_tracks()
+                self.download.setEnabled(True)
+                self.download.setText("重试下载" if errors else "同步原声")
+                self.download.setToolTip("\n".join(errors))
+            if errors:
+                self.message = f"已缓存 {len(paths)} 首，{len(errors)} 首失败"
+            elif not self.playing:
+                self.message = f"已缓存 {len(paths)} 首原声"
+            self.tick()
+
+        directory = self.desk.store / "music"
+        submit(lambda: bgm.sync(directory), finished)
+
     def dialog(self):
         d = PanelDialog(self.desk, "氛围制造机")
         c = self.cfg
@@ -192,10 +228,7 @@ class Atmosphere:
             form.addRow(title, row)
 
         file_row("video", "循环背景", "视频 (*.webm *.mp4)")
-        row = QHBoxLayout()
-        row.addWidget(combo("weather", ["原景", "细雨", "飘雪", "浮尘"]))
-        row.addWidget(combo("lighting", ["原色", "跟随系统", "晨曦", "白昼", "黄昏", "夜晚"]))
-        form.addRow("天气与光线", row)
+        form.addRow("天气", combo("weather", ["原景", "细雨", "飘雪", "浮尘"]))
         self.list = PanelCombo()
         self.list.setFixedWidth(410)
         form.addRow("唱片", self.list)
@@ -224,6 +257,7 @@ class Atmosphere:
                 self.desk.save_scene()
                 self.tick()
         def toggle():
+            self.message = ""
             self.playing = not self.playing
             self.tick()
         refresh()
@@ -263,9 +297,17 @@ class Atmosphere:
         self.status = QLabel()
         self.status.setWordWrap(True)
         row.addWidget(self.status, 1)
+        self.refresh_tracks = refresh
+        self.download = button(row, "下载中…" if self.downloading else "同步原声", self.download_music)
+        self.download.setEnabled(not self.downloading)
         button(row, "UTTU 曲库 ↗", lambda: QDesktopServices.openUrl(QUrl("https://uttu.merui.net/music/list/")))
         form.addRow(row)
+        if not c.get("bgm_ready") or any(
+                Path(p).parent == self.desk.store / "music" and not Path(p).is_file()
+                for p in c["tracks"]):
+            self.download_music()
         self.tick()
         d.exec()
+        self.refresh_tracks = None
         self.status = None
         d.deleteLater()

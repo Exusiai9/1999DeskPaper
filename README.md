@@ -26,8 +26,9 @@ Windows 互动壁纸工具。支持本地壁纸、角色动画、点击语音和
 从右上角控制条打开「氛围制造机」。设置自动保存，音乐与环境音只播放一份。点击「添加」可多选本地音乐，默认按列表循环。「移除」只修改播放列表。关闭面板后继续播放，下次启动是否播放由「启动时播放」决定。
 
 - 循环背景可选本地 WebM 或 MP4，推荐 WebM VP9。实际解码能力由 Qt WebEngine 决定。视频自身静音，播放失败时保留原壁纸。点「清除」恢复图片。视频和天气应用于启用了应用壁纸的屏幕。
-- 天气包含细雨、飘雪和浮尘。光线可以跟随本机时间。它们是桌面绘制的效果。原始 Unity 场景包还不能直接播放。
-- 音乐与环境音支持本地 OGG、Opus、MP3、FLAC、WAV 和 M4A 等格式。「UTTU 曲库」在浏览器打开[曲目索引](https://uttu.merui.net/music/list/)，可搜索 SUITCASE LOBBY RECORDS。程序不附带音乐，不会从试听页自动下载。
+- 天气包含细雨、飘雪和浮尘。它们是桌面绘制的效果。原始 Unity 场景包还不能直接播放。
+- 音乐与环境音支持本地 OGG、Opus、MP3、FLAC、WAV 和 M4A 等格式。「UTTU 曲库」在浏览器打开[曲目索引](https://uttu.merui.net/music/list/)，可搜索 SUITCASE LOBBY RECORDS。UTTU 仅用于浏览。
+- 首次打开氛围制造机时自动缓存 [Lobby 02](https://gamethemesongs.com/Reverse_-_1999_-_Home_-_Lobby_2.html)、[Lobby 03](https://gamethemesongs.com/Reverse_-_1999_-_Home_-_Lobby_3.html) 和[国服官网背景音乐](https://re.bluepoch.com/home/)，追加到唱片列表，不抢播。两首大厅录音来自第三方曲库，官网曲目单独标注。文件保存在 `%LOCALAPPDATA%\1999Desk\music`，不会加入源码仓库。点击「同步原声」可重新添加移除的唱片、补齐缺失文件。下载失败时已缓存的曲目仍可使用。
 - 「其他程序出声时暂停」监听默认输出设备的其他进程音量，停止出声约两秒后恢复。仅在该功能开启且有曲目播放时检测。角色台词可单独调音量，台词期间可自动降低音乐。
 
 ## 渲染和省电
