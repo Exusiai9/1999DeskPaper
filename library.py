@@ -354,6 +354,9 @@ class ResourceLibrary(PanelDialog):
             self.online.clicked.connect(self.toggle_wallpaper_source)
             controls.addWidget(self.online)
             from audio_settings import LayoutButton
+            motion = QPushButton("动态壁纸")
+            motion.clicked.connect(self.motion_library)
+            controls.addWidget(motion)
             add = QPushButton("导入图片")
             add.clicked.connect(self.import_local)
             controls.addWidget(add)
@@ -446,6 +449,13 @@ class ResourceLibrary(PanelDialog):
         for index in range(self.grid.count()):
             card = self.grid.itemAt(index).widget()
             card.set_overlay(self.card_overlay if card.key == key else "")
+
+    def motion_library(self):
+        from reel_library import ReelLibrary
+        dialog = ReelLibrary(self.desk)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.accept()
+        dialog.deleteLater()
 
     def edit_layout(self):
         from audio_settings import WallpaperEditor

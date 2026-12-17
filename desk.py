@@ -1690,6 +1690,7 @@ class Desk(QWidget):
         prefix = "second_" if secondary else ""
         self.wallpaper_layout(prefix, path)
         diagnostics.event("切换壁纸", "副屏" if secondary else "主屏")
+        self.atmosphere.cfg["video"] = ""
         self.state[prefix+"wallpaper"] = str(path)
         self.state[prefix+"show_wallpaper"] = True
         self.save_scene()
