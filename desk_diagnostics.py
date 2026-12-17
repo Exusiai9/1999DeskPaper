@@ -130,13 +130,11 @@ def display_report(desk, samples):
     def timer(name):
         obj = getattr(desk, name, None)
         return f"{obj.interval()} ms" if obj and obj.isActive() else "未运行"
-    add(f"菜单可见 {desk.menu.isVisible()} | 长按隐藏 {desk.menu_hidden_by_hold} | "
-        f"展开 {not desk.actions[0].isHidden()} | 抽屉 {desk.drawer.isVisible()} | "
+    add(f"菜单可见 {desk.menu.isVisible()} | 热区 {desk.motion['edge_hover_enabled']} | "
+        f"快捷键 {desk.input.hotkey} | 省电暂停 {desk.input.paused} | 抽屉 {desk.drawer.isVisible()} | "
         f"坐标 {desk.menu.x()},{desk.menu.y()} | 层级检查 {timer('menu_layer_timer')}")
     add(f"桌面切换监测 {timer('host_timer')} | 虚拟桌面标识可读 {bool(getattr(desk,'desktop_id',None))} | "
         f"系统壁纸刷新 {timer('system_timer')}")
-    if desk.attached and not desk.menu_hidden_by_hold and not desk.menu.isVisible():
-        add("警告：未长按隐藏，但菜单不可见")
     state = desk.state
     pin = state.get("character_topmost", False)
     add(f"置顶开关 {pin} | 隐藏人物 {state.get('character_hidden', False)}")
@@ -215,7 +213,7 @@ def display_report(desk, samples):
                 elapsed = current["time"] - pair[0]["time"]
                 frames = current["frames"] - pair[0]["frames"]
                 add(f"模型帧采样 {frames} 次 / {elapsed} ms")
-                if expected and frames <= 0 and elapsed > 0:
+                if expected and frames <= 0 and elapsed > 0 and not desk.input.paused:
                     add("警告：目标层未更新模型帧")
             else:
                 add("首次采样缺失，帧率未验证")

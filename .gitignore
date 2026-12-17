@@ -24,3 +24,5 @@ assets/backgrounds/1_0/*
 
 *.tmp
 .env
+
+/.unblocked

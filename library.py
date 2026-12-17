@@ -3,7 +3,7 @@ import desk_diagnostics as diagnostics
 from functools import partial
 from hashlib import sha256
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QObject, QRunnable, QThreadPool, QTimer, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -27,7 +27,7 @@ class ResourceGroupDelegate(QStyledItemDelegate):
         super().paint(painter, option, index)
         if index.row() == self.parent().parent_combo.currentIndex():
             rect = option.rect
-            painter.fillRect(rect.left(), rect.bottom()-1, rect.width(), 2, QColor("#df6931"))
+            painter.fillRect(rect.left(), rect.bottom()-1, rect.width(), 2, QColor("#dca261"))
 
 
 class PanelCombo(QComboBox):
@@ -40,8 +40,8 @@ class PanelCombo(QComboBox):
         self.setStyleSheet("""
             QComboBox { border-radius:6px; padding-right:24px; }
             QComboBox::drop-down, QComboBox::down-arrow { width:0; height:0; border:0; image:none; background:transparent; }
-            QComboBox QFrame { border:0; border-radius:0; background:#1d1d1c; }
-            QListView { border:0; border-radius:0; padding:0; outline:0; background:#1d1d1c;
+            QComboBox QFrame { border:0; border-radius:0; background:#201c19; }
+            QListView { border:0; border-radius:0; padding:0; outline:0; background:#201c19;
                 selection-background-color:#302a24; selection-color:#f4ead9; }
             QListView::item { padding:0 12px; margin:0; border:0; border-radius:0; }
         """)
@@ -68,7 +68,7 @@ class PanelCombo(QComboBox):
             popup.setWindowFlags(popup.windowFlags() | Qt.WindowType.FramelessWindowHint
                                  | Qt.WindowType.NoDropShadowWindowHint)
             popup.setObjectName("squareComboDrawer")
-            popup.setStyleSheet("QFrame#squareComboDrawer { background:#1d1d1c; border:0; border-radius:0; padding:0; }")
+            popup.setStyleSheet("QFrame#squareComboDrawer { background:#201c19; border:0; border-radius:0; padding:0; }")
             popup.setProperty("squareDrawer", True)
         popup.clearMask()
         super().showPopup()
@@ -123,7 +123,7 @@ class WallpaperMenuDelegate(QStyledItemDelegate):
             painter.drawText(rect.adjusted(0, 0, -12, 0),
                              Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, "▸")
         if index.row() == self.parent().property("activeRow"):
-            painter.fillRect(rect.left(), rect.bottom()-1, rect.width(), 2, QColor("#df6931"))
+            painter.fillRect(rect.left(), rect.bottom()-1, rect.width(), 2, QColor("#dca261"))
         painter.restore()
 
 
@@ -170,6 +170,10 @@ def submit(operation, callback):
 
 
 class PanelTitleBar(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             window = self.window().windowHandle()
@@ -187,6 +191,11 @@ class PanelDialog(QDialog):
         self.setWindowTitle(title)
         self.setWindowIcon(desk.windowIcon())
         self.setStyleSheet(desk.panel_style)
+        self.appear = QPropertyAnimation(self, b"windowOpacity", self)
+        self.appear.setDuration(180)
+        self.appear.setStartValue(0.0)
+        self.appear.setEndValue(1.0)
+        self.appear.setEasingCurve(QEasingCurve.Type.OutCubic)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(1, 1, 1, 1)
         outer.setSpacing(0)
@@ -195,6 +204,9 @@ class PanelDialog(QDialog):
         bar.setFixedHeight(44)
         bar_layout = QHBoxLayout(bar)
         bar_layout.setContentsMargins(0, 0, 0, 0)
+        mark = QLabel("◆")
+        mark.setObjectName("sectionMark")
+        bar_layout.addWidget(mark)
         heading = QLabel(title)
         heading.setObjectName("panelTitle")
         heading.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -216,6 +228,11 @@ class PanelDialog(QDialog):
             outer.addWidget(grip, 0, Qt.AlignmentFlag.AlignRight)
 
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.appear.start()
+
+
 class ResourceCard(QToolButton):
     def __init__(self, key):
         super().__init__()
@@ -234,7 +251,7 @@ class ResourceCard(QToolButton):
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing)
                 rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
                 clip = QPainterPath()
-                clip.addRoundedRect(rect, 8, 8)
+                clip.addRoundedRect(rect, 2, 2)
                 painter.setClipPath(clip)
                 painter.fillRect(rect, QColor("#25201c"))
                 image = self.icon().pixmap(self.size(), self.devicePixelRatioF())
@@ -253,18 +270,18 @@ class ResourceCard(QToolButton):
                     painter.fillRect(rect, QColor(12, 10, 9, 190))
                     painter.setPen(QColor("#fff2df"))
                     painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.overlay_text)
-                elif self.underMouse():
+                elif self.underMouse() or self.isChecked():
                     metrics = self.fontMetrics()
                     caption = QRectF(rect)
                     caption.setTop(rect.bottom() - metrics.height() - 14)
                     painter.fillRect(caption, QColor(18, 15, 13, 195))
                     painter.setPen(QColor("#fff2df"))
-                    title = metrics.elidedText(self.text(), Qt.TextElideMode.ElideRight,
+                    title = metrics.elidedText(("◆  " if self.isChecked() else "") + self.text(), Qt.TextElideMode.ElideRight,
                                                int(caption.width()) - 20)
                     painter.drawText(caption, Qt.AlignmentFlag.AlignCenter, title)
                 painter.setClipping(False)
-                painter.setPen(QColor("#ef8850" if self.underMouse() or self.hasFocus() or self.isChecked()
-                                      else "#824828"))
+                painter.setPen(QColor("#efc68a" if self.underMouse() or self.hasFocus() or self.isChecked()
+                                      else "#775a41"))
                 painter.drawPath(clip)
             return
         if not self.overlay_text:
@@ -486,7 +503,7 @@ class ResourceLibrary(PanelDialog):
     def choose_source(self):
         popup = WallpaperPopup(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
                         | Qt.WindowType.NoDropShadowWindowHint)
-        popup.setStyleSheet("QDialog { background:#1d1d1c; border:0; border-radius:0; }")
+        popup.setStyleSheet("QDialog { background:#201c19; border:0; border-radius:0; }")
         layout = QHBoxLayout(popup)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -499,7 +516,7 @@ class ResourceLibrary(PanelDialog):
             view.setItemDelegate(WallpaperMenuDelegate(view))
             view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             view.setStyleSheet("""
-                QListWidget { background: #1d1d1c; border: 0; border-radius:0; outline: 0; }
+                QListWidget { background: #201c19; border: 0; border-radius:0; outline: 0; }
                 QScrollBar:vertical { width: 6px; background: transparent; }
                 QScrollBar::handle:vertical { background: #85817d; min-height: 36px; border-radius: 3px; }
                 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
@@ -620,10 +637,7 @@ class ResourceLibrary(PanelDialog):
             card.set_overlay(self.card_overlay if key == self.downloading_key else "")
             card.setObjectName("resourceCard")
             if self.people:
-                card.setStyleSheet(
-                    "QToolButton#resourceCard { border: 0; background: transparent; padding: 4px; }"
-                    "QToolButton#resourceCard:hover, QToolButton#resourceCard:focus { color: #ef8850; }"
-                )
+                card.setProperty("selected", key == self.desk.state.get("character"))
             card.setText(title)
             card.setToolTip("右键管理人物" if self.people else "右键管理壁纸")
             card.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)

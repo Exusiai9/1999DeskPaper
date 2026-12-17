@@ -3,13 +3,18 @@ from ctypes import wintypes as W
 import json
 import os
 from pathlib import Path
+from time import monotonic
+from desktop_motion import DesktopMotion
 import desk_diagnostics as diagnostics
 import sys
 import winreg
 
-from PySide6.QtCore import QByteArray, QElapsedTimer, QEvent, QPoint, QSize, Qt, QStandardPaths, QThread, QTimer, QUrl, Slot
+from PySide6.QtCore import (
+    QByteArray, QEasingCurve, QEvent,
+    QPoint, QPropertyAnimation, QSize, Qt, QStandardPaths, QThread, QTimer, QUrl, Slot,
+)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtGui import QCursor, QFontDatabase, QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QCursor, QFontDatabase, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
 from library import PanelDialog, ResourceLibrary, submit, PanelCombo
 from audio_settings import AudioFollow, AudioSettings, mouth_options, expression_options
@@ -20,9 +25,9 @@ import first_run
 from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
-    QComboBox, QApplication, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QMenu,
-    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSpinBox, QStyle,
-    QSystemTrayIcon, QVBoxLayout, QWidget,
+    QApplication, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
+    QHBoxLayout, QLabel, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSpinBox,
+    QStyle, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 ROOT = Path(__file__).resolve().parent
@@ -70,68 +75,208 @@ MODELS = {
     "其他 1": ("marsha", "526501"),
 }
 
-STYLE = """
-QWidget { background: #1c1b1a; color: #e9ded0; font: 14px 'Microsoft YaHei'; }
-QPushButton, QToolButton, QComboBox, QLineEdit {
-    background: #282624; border: 1px solid #615147; border-radius: 5px;
+DEFAULT_MOTION_SETTINGS = {
+    "parallax_enabled": True,
+    "parallax_strength": 100,
+    "breathe_enabled": True,
+    "breathe_strength": 100,
+    "look_at_enabled": True,
+    "look_at_strength": 70,
+    "idle_motion_interval": 50,
+    "voice_muted": False,
+    "edge_hover_enabled": True,
+    "fullscreen_pause": True,
+}
+
+RAIL_WIDTH = 246
+DRAWER_WIDTH = 244
+VARIANT_HEIGHT = 44
+
+RAIL_STYLE = """
+QWidget#desktopSettings {
+    background: transparent;
+}
+QFrame#suitcaseRail {
+    background: rgba(21, 18, 16, 238);
+    border: 1px solid rgba(196, 152, 98, 135);
+    border-top: 2px solid #d1985e;
+    border-radius: 2px;
+}
+QWidget#railHeader {
+    background: rgba(30, 26, 22, 220);
+    border-bottom: 1px solid rgba(214, 174, 124, 48);
+}
+QLabel#railBrand {
+    color: #cfa068;
+    font-family: "PT Serif";
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 2px;
+    background: transparent;
+    padding: 0;
+}
+QPushButton#railTinyBtn {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    color: #c2b09a;
+    padding: 0;
+    font-family: "PT Serif";
+    font-size: 14px;
+}
+QPushButton#railTinyBtn:hover {
+    background: rgba(214, 164, 104, 28);
+    border-color: rgba(214, 164, 104, 88);
+    color: #f6ead6;
+}
+QPushButton#railTinyBtn:checked {
+    background: rgba(201, 109, 59, 64);
+    border-color: #dca261;
+    color: #ffebd2;
+}
+QWidget#railIdentity {
+    background: rgba(28, 24, 21, 190);
+    border-bottom: 1px solid rgba(214, 174, 124, 42);
+}
+QLabel#railAvatar {
+    background: transparent;
+    padding: 0;
+}
+QLabel#railCharName {
+    color: #f6ecdb;
+    font-family: "Noto Serif SC";
+    font-size: 15px;
+    font-weight: 600;
+    background: transparent;
+    padding: 0;
+}
+QLabel#railGarmentName {
+    color: #b7a289;
+    font-family: "Noto Serif SC";
+    font-size: 11px;
+    background: transparent;
+    padding: 0;
+}
+QPushButton#railNavBtn {
+    text-align: left;
+    background: transparent;
+    color: #efe3cf;
+    border: 0;
+    border-left: 2px solid transparent;
+    border-bottom: 1px solid rgba(214, 174, 124, 24);
+    border-radius: 0;
+    padding: 10px 14px;
+    font-family: "Noto Serif SC";
+    font-size: 14px;
+    font-weight: 500;
+}
+QPushButton#railNavBtn:disabled { color: #857867; }
+QPushButton#railNavBtn:hover {
+    background: rgba(66, 46, 33, 145);
+    border-left: 2px solid #dca261;
+    color: #fff4e3;
+}
+QPushButton#railNavBtn:checked {
+    background: rgba(74, 48, 33, 175);
+    border-left: 2px solid #e58344;
+    color: #fff4e3;
+}
+QWidget#railQuickBar {
+    background: rgba(16, 14, 12, 235);
+    border-top: 1px solid rgba(214, 174, 124, 42);
+}
+QPushButton#railChip {
+    background: rgba(34, 30, 27, 210);
+    color: #a99885;
+    border: 1px solid rgba(130, 104, 78, 90);
+    border-radius: 2px;
+    padding: 4px 2px;
+    font-family: "Noto Serif SC";
+    font-size: 11px;
+    font-weight: 500;
+}
+QPushButton#railChip:hover {
+    border-color: #d6a468;
+    color: #f4e8d4;
+}
+QPushButton#railChip:checked {
+    background: rgba(176, 86, 42, 130);
+    border-color: #dca261;
+    color: #fff3e2;
+}
+QPushButton#talkNowBtn {
+    background: rgba(176, 86, 42, 165);
+    color: #fff5e6;
+    border: 1px solid #dca261;
+    border-radius: 2px;
     padding: 7px 10px;
+    font-family: "Noto Serif SC";
+    font-size: 13px;
+    font-weight: 600;
 }
-QPushButton:hover, QToolButton:hover, QPushButton:checked {
-    border-color: #df6931; background: #3b2921;
+QPushButton#talkNowBtn:hover {
+    background: rgba(208, 102, 48, 210);
 }
-QPushButton:disabled { color: #86796f; }
-
-
-QWidget#desktopSettings { background: transparent; }
-QPushButton#menuIcon {
-    padding: 0; border: 1px solid #bc673f; border-radius: 21px;
-    background: rgba(28, 25, 23, 148);
+QPushButton#motionChip {
+    background: rgba(36, 31, 27, 220);
+    color: #e4d5bf;
+    border: 1px solid rgba(154, 120, 86, 105);
+    border-radius: 2px;
+    padding: 5px 6px;
+    font-family: "Noto Serif SC";
+    font-size: 12px;
 }
-QPushButton#menuIcon:hover { background: rgba(82, 46, 30, 194); }
-QToolButton { padding: 4px; }
-QLabel { padding: 4px; }
+QPushButton#motionChip:hover {
+    background: rgba(82, 53, 35, 220);
+    border-color: #dca261;
+    color: #fff4e3;
+}
 """
-
-DRAWER_WIDTH = 222
-VARIANT_HEIGHT = 46
 
 DRAWER_STYLE = """
 QWidget#l2dDrawer, QWidget#l2dList, QScrollArea#l2dScroll {
-    background: #1d1d1c;
+    background: rgba(25, 21, 19, 245);
     border: 0;
+}
+QWidget#l2dDrawer {
+    border-bottom: 1px solid rgba(214, 174, 124, 42);
 }
 QWidget#l2dDrawer QLabel, QWidget#l2dDrawer QPushButton {
     color: #f4ead9;
     font-family: "Noto Serif SC";
-    font-size: 15px;
+    font-size: 13px;
     font-weight: 500;
 }
-QWidget#l2dDrawer QLabel#l2dStatus { padding: 8px 16px; font-size: 12px; }
+QWidget#l2dDrawer QLabel#l2dStatus { padding: 8px 14px; font-size: 12px; color: #c7b199; }
 QWidget#l2dDrawer QPushButton#variantRow {
     text-align: left;
-    background: #1d1d1c;
+    background: transparent;
     border: 0;
+    border-left: 2px solid transparent;
     border-radius: 0;
-    border-bottom: 1px solid #d8d0c4;
-    padding: 0 16px;
+    border-bottom: 1px solid rgba(214, 174, 124, 24);
+    padding: 0 14px;
 }
-QWidget#l2dDrawer QPushButton#variantRow:checked { border-bottom: 2px solid #df6931; }
+QWidget#l2dDrawer QPushButton#variantRow:checked {
+    background: rgba(84, 52, 34, 155);
+    border-left: 2px solid #dca261;
+}
 QWidget#l2dDrawer QPushButton#variantRow:hover, QWidget#l2dDrawer QPushButton#variantRow:focus {
-    background: #302a24;
+    background: rgba(62, 45, 34, 150);
 }
 QWidget#l2dDrawer QPushButton#l2dAdjust {
     text-align: right;
-    background: #222221;
-    color: #c7ac91;
+    background: rgba(19, 16, 14, 240);
+    color: #cfa77b;
     border: 0;
     border-radius: 0;
     font-size: 12px;
-    padding: 0 12px;
+    padding: 0 14px;
 }
-QWidget#l2dDrawer QPushButton#l2dAdjust:hover { color: #fff0db; }
-QWidget#l2dDrawer QScrollBar:vertical { background: #1d1d1c; width: 6px; margin: 0; }
+QWidget#l2dDrawer QPushButton#l2dAdjust:hover { color: #fff0db; background: rgba(52, 38, 28, 180); }
+QWidget#l2dDrawer QScrollBar:vertical { background: #191513; width: 5px; margin: 0; }
 QWidget#l2dDrawer QScrollBar::handle:vertical {
-    background: #55514b; min-height: 22px; border-radius: 3px;
+    background: #675546; min-height: 22px; border-radius: 2px;
 }
 QWidget#l2dDrawer QScrollBar::add-line:vertical,
 QWidget#l2dDrawer QScrollBar::sub-line:vertical { height: 0; }
@@ -142,16 +287,16 @@ QWidget#l2dDrawer QScrollBar::sub-page:vertical { background: transparent; }
 
 PANEL_STYLE = """
 QDialog, QWidget {
-    background: #1d1d1c;
+    background: #201c19;
     color: #f4ead9;
     font-family: "Noto Serif SC";
     font-size: 14px;
     font-weight: 500;
 }
-QDialog#uttuPopup { border: 1px solid #59483d; }
+QDialog#uttuPopup { border: 1px solid #957354; }
 QWidget#panelTitleBar {
-    background: #242220;
-    border-bottom: 1px solid #b65c36;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #392d23, stop:1 #251f1a);
+    border-bottom: 1px solid #bd8654;
 }
 QLabel#panelTitle {
     background: transparent;
@@ -159,12 +304,18 @@ QLabel#panelTitle {
     padding: 0 12px;
 }
 QLabel#panelCount { color: #b6a692; }
+QLabel#sectionMark { background: transparent; color: #dca261; padding-left: 16px; }
+QLabel#motionValue { color: #e3b982; font-family: "PT Serif"; font-size: 16px; }
+QSlider::groove:horizontal { background: #544236; height: 3px; }
+QSlider::sub-page:horizontal { background: #d1985e; }
+QSlider::handle:horizontal { background: #ffe6bc; width: 10px; margin: -5px 0; border: 1px solid #ad804e; }
+QSlider::handle:horizontal:disabled, QSlider::sub-page:horizontal:disabled { background: #786550; }
 QLabel#panelStatus { color: #edc4a0; }
 QPushButton, QComboBox, QLineEdit, QSpinBox {
-    background: #1d1d1c;
+    background: #201c19;
     color: #ede5d8;
-    border: 1px solid #814323;
-    border-radius: 6px;
+    border: 1px solid #70543e;
+    border-radius: 2px;
     padding: 7px 12px;
     min-height: 21px;
     font-size: 15px;
@@ -172,18 +323,13 @@ QPushButton, QComboBox, QLineEdit, QSpinBox {
 }
 QComboBox::drop-down { border: 0; background: transparent; width: 18px; }
 QLineEdit { font-weight: 500; selection-background-color: #854323; }
-QPushButton:pressed { background: #412a1e; border-color: #df6931; }
+QPushButton:pressed { background: #412a1e; border-color: #dca261; }
 QPushButton:hover, QComboBox:hover, QLineEdit:focus, QSpinBox:focus,
-QToolButton#resourceCard:hover {
-    border-color: #df6931;
+QToolButton#resourceCard:hover, QToolButton#resourceCard:focus {
+    border-color: #dca261;
     background: #332721;
 }
-QPushButton:disabled { color: #ab9e90; border-color: #814323; background: #1d1d1c; }
-QSpinBox::up-button, QSpinBox::down-button { width: 19px; border-left: 1px solid #514137; }
-QSpinBox::up-button:hover, QSpinBox::down-button:hover { background: #593724; }
-QSpinBox::up-arrow { image: url("__POPUP_UI__/spin-up.svg"); width: 10px; height: 8px; }
-QSpinBox::down-arrow { image: url("__POPUP_UI__/spin-down.svg"); width: 10px; height: 8px; }
-
+QPushButton:disabled { color: #ab9e90; border-color: #70543e; background: #201c19; }
 QPushButton#panelClose {
     padding: 0;
     border: 0;
@@ -198,17 +344,17 @@ QComboBox QAbstractItemView {
     border: 1px solid #675143;
 }
 QToolButton#resourceCard {
-    background: #1d1d1c;
-    border: 1px solid #814323;
-    border-radius: 6px;
+    background: #2a241f;
+    border: 1px solid #70543e;
+    border-radius: 2px;
     padding: 5px;
 }
-QToolButton#resourceCard:checked {
-    border-color: #df6931;
-    background: #402a20;
+QToolButton#resourceCard[selected="true"], QToolButton#resourceCard:checked {
+    border-color: #dca261;
+    background: #463324;
 }
 QScrollArea { border: 0; }
-QScrollBar:vertical { background: #1d1d1c; width: 8px; margin: 0; }
+QScrollBar:vertical { background: #201c19; width: 8px; margin: 0; }
 QScrollBar::handle:vertical { background: #615349; min-height: 22px; border-radius: 3px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
@@ -223,9 +369,8 @@ def interface_styles():
         font_id = QFontDatabase.addApplicationFont(str(ASSETS / "fonts" / "PTSerif-Regular.ttf"))
         available = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
         serif = available[0] if available else "Georgia"
-    ui_path = (ASSETS / "ui").as_posix()
     return tuple(style.replace("Noto Serif SC", chinese).replace("PT Serif", serif)
-                 .replace("__POPUP_UI__", ui_path) for style in (DRAWER_STYLE, PANEL_STYLE))
+                 for style in (DRAWER_STYLE, PANEL_STYLE, RAIL_STYLE))
 
 
 ICON_PATHS = {
@@ -234,7 +379,10 @@ ICON_PATHS = {
     "people": '<circle cx="12" cy="8" r="3"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6Z"/>',
     "l2d": '<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/>'
            '<circle cx="12" cy="12" r="2.4"/>',
+    "interact": '<path d="M12 3l1.8 4.8L19 9.5l-5.2 1.7L12 16l-1.8-4.8L5 9.5l5.2-1.7Z"/>'
+                '<path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8Z"/>',
     "settings": '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    "pin": '<path d="M9 4h6l-1 6 3 3v1H7v-1l3-3-1-6Z"/><path d="M12 14v6"/>',
     "open": '<path d="m14.5 5.5-6.5 6.5 6.5 6.5"/>',
     "close": '<path d="m9.5 5.5 6.5 6.5-6.5 6.5"/>',
 }
@@ -273,21 +421,10 @@ def menu_icon(name):
     return QIcon(image)
 
 
-def menu_button(icon, label):
-    button = QPushButton(menu_icon(icon), "")
-    button.setObjectName("menuIcon")
-    button.setFixedSize(42, 42)
-    icon_size = 18 if icon == "settings" else 22
-    button.setIconSize(QSize(icon_size, icon_size))
-    button.setAccessibleName(label)
-    return button
-
-
-def variant_icon(path):
+def variant_pixmap(path, diameter=56, *, ring=False):
     source = QPixmap(str(path))
     if source.isNull():
-        return QIcon()
-    diameter = 56
+        return QPixmap()
     source = source.scaled(diameter, diameter, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                            Qt.TransformationMode.SmoothTransformation)
     portrait = QPixmap(diameter, diameter)
@@ -295,11 +432,21 @@ def variant_icon(path):
     painter = QPainter(portrait)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     circle = QPainterPath()
-    circle.addEllipse(0, 0, diameter, diameter)
+    inset = 1.5 if ring else 0.0
+    circle.addEllipse(inset, inset, diameter - inset * 2, diameter - inset * 2)
     painter.setClipPath(circle)
     painter.drawPixmap((diameter - source.width()) // 2, (diameter - source.height()) // 2, source)
+    if ring:
+        painter.setClipping(False)
+        painter.setPen(QPen(QColor(214, 164, 104, 185), 1.4))
+        painter.drawEllipse(1, 1, diameter - 2, diameter - 2)
     painter.end()
-    return QIcon(portrait)
+    return portrait
+
+
+def variant_icon(path):
+    portrait = variant_pixmap(path, 56)
+    return QIcon() if portrait.isNull() else QIcon(portrait)
 
 
 class DragSpinBox(QSpinBox):
@@ -484,7 +631,7 @@ class DesktopClicks:
         self.timer.timeout.connect(self.poll)
         self.timer.start(20)
 
-    def accepts_pointer(self):
+    def over_desktop(self, *, require_focus=False):
         if QApplication.activeModalWidget():
             return False
         point = W.POINT()
@@ -498,9 +645,9 @@ class DesktopClicks:
         if not root:
             return False
         if not self.desk.attached:
-            return root == foreground == int(self.desk.winId())
+            return root == int(self.desk.winId()) and (not require_focus or root == foreground)
         names = set()
-        for window in (root, foreground):
+        for window in ((root, foreground) if require_focus else (root,)):
             name = C.create_unicode_buffer(128)
             self.user.GetClassNameW(window, name, len(name))
             names.add(name.value)
@@ -518,12 +665,7 @@ class DesktopClicks:
         press, self.press = self.press, None
         if (press is not None and self.desk.stage.rect().contains(point)
                 and (point - press).manhattanLength() <= QApplication.startDragDistance()
-                and self.accepts_pointer()):
-            owner = getattr(self.desk, "owner", self.desk)
-            if owner.menu_hidden_by_hold:
-                diagnostics.event("桌面单击恢复菜单")
-                owner.show_menu()
-                return
+                and self.over_desktop(require_focus=True)):
             self.desk.interact_at(point.x(), point.y())
 
 
@@ -733,6 +875,15 @@ class Desk(QWidget):
         if not self.state.get("wallpaper") and fallback_background.is_file():
             self.state["wallpaper"] = str(fallback_background)
 
+        saved_motion = self.state.get("motion")
+        self.motion = dict(DEFAULT_MOTION_SETTINGS)
+        if isinstance(saved_motion, dict):
+            for key, default in DEFAULT_MOTION_SETTINGS.items():
+                value = saved_motion.get(key)
+                if type(value) is type(default):
+                    self.motion[key] = value
+        self.state["motion"] = self.motion
+        self.support_checked = set()
         app_icon = QIcon(str(APP_ICON))
         if app_icon.isNull() or not APP_ICON.is_file():
             app_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
@@ -753,40 +904,15 @@ class Desk(QWidget):
         self.menu.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.menu.setObjectName("desktopSettings")
         self.menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.menu.setStyleSheet(STYLE)
-        layout = QVBoxLayout(self.menu)
-        layout.setContentsMargins(6, 6, 6, 6)
-        bar = QHBoxLayout()
-        bar.setSpacing(3)
-        bar.addStretch(1)
-        self.actions = []
-        for icon, label, callback in (
-            ("wallpaper", "壁纸", self.choose_wallpaper),
-            ("people", "人物", self.choose_character),
-            ("l2d", "L2D", self.toggle_drawer),
-            ("settings", "设置", self.open_audio_settings),
-        ):
-            button = menu_button(icon, label)
-            button.clicked.connect(callback)
-            bar.addWidget(button)
-            button.hide()
-            self.actions.append(button)
-        self.toggle = menu_button("open", "展开设置")
-        self.menu_hidden_by_hold = False
-        self.hold_elapsed = QElapsedTimer()
-        self.hold_timer = QTimer(self)
-        self.hold_timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self.hold_timer.setSingleShot(True)
-        self.hold_timer.timeout.connect(self.update_menu_hold)
-        self.toggle.pressed.connect(self.start_menu_hold)
-        self.toggle.released.connect(self.cancel_menu_hold)
-        self.toggle.clicked.connect(self.toggle_menu)
-        bar.addWidget(self.toggle)
-        layout.addLayout(bar)
+        drawer_qss, self.panel_style, rail_qss = interface_styles()
+        self.menu.setStyleSheet(rail_qss)
+        self.panel_style += rail_qss
+        layout = QHBoxLayout(self.menu)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
         self.drawer = QWidget()
         self.drawer.setObjectName("l2dDrawer")
         self.drawer.setFixedWidth(DRAWER_WIDTH)
-        drawer_qss, self.panel_style = interface_styles()
         self.drawer.setStyleSheet(drawer_qss)
         drawer = QVBoxLayout(self.drawer)
         drawer.setContentsMargins(0, 0, 0, 0)
@@ -814,10 +940,26 @@ class Desk(QWidget):
         self.drawer_adjust.clicked.connect(self.adjust_framing)
         drawer.addWidget(self.drawer_adjust)
 
-        layout.addWidget(self.drawer, 0, Qt.AlignmentFlag.AlignRight)
+        layout.addWidget(self.drawer, 0, Qt.AlignmentFlag.AlignTop)
         self.drawer.hide()
+        self.build_rail(layout)
+        self.fade = QPropertyAnimation(self.menu, b"windowOpacity", self)
+        self.fade.setDuration(210)
+        self.fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.fade.finished.connect(self.finish_fade)
+        self.manual_menu = False
+        self.dismissed = False
+        self.hide_at = 0
         self.tray = QSystemTrayIcon(app_icon, self)
         tray_menu = QMenu()
+        self.reveal_action = tray_menu.addAction("显示控制条")
+        self.reveal_action.triggered.connect(lambda: self.show_menu())
+        self.tray.activated.connect(self.tray_activated)
+        self.hover_action = tray_menu.addAction("启用右上角热区")
+        self.hover_action.setCheckable(True)
+        self.hover_action.setChecked(self.motion["edge_hover_enabled"])
+        self.hover_action.triggered.connect(lambda on: self.set_motion("edge_hover_enabled", on))
+        tray_menu.addSeparator()
         self.startup_action = tray_menu.addAction("开机自启动")
         self.startup_action.setCheckable(True)
         self.startup_action.triggered.connect(self.toggle_startup)
@@ -835,7 +977,6 @@ class Desk(QWidget):
             self.setWindowFlags(Qt.WindowType.Window)
             self.resize(1100, 650)
         self.show()
-        self.show_menu()
         self.layout_timer = QTimer(self)
         self.layout_timer.setSingleShot(True)
         self.layout_timer.setInterval(300)
@@ -855,6 +996,11 @@ class Desk(QWidget):
         for screen in app.screens():
             self.watch_screen(screen)
         self.click_input = DesktopClicks(self)
+        self.input = DesktopMotion(self)
+        if self.input.hotkey:
+            self.reveal_action.setText("显示控制条    " + self.input.hotkey)
+        else:
+            diagnostics.event("全局快捷键注册失败，请用托盘打开控制条")
         if self.attached:
             self.menu_layer_timer = QTimer(self)
             self.menu_layer_timer.timeout.connect(self.sync_menu_layer)
@@ -891,61 +1037,219 @@ class Desk(QWidget):
             self.tray.showMessage("1999Desk", "无法更新开机自启动，请重试。")
         self.refresh_startup_action()
 
-    def start_menu_hold(self):
-        self.hold_elapsed.start()
-        self.hold_timer.start(180)
+    def build_rail(self, layout):
+        rail = QFrame()
+        rail.setObjectName("suitcaseRail")
+        rail.setFixedWidth(RAIL_WIDTH)
+        layout.addWidget(rail, 0, Qt.AlignmentFlag.AlignTop)
+        column = QVBoxLayout(rail)
+        column.setContentsMargins(1, 2, 1, 1)
+        column.setSpacing(0)
 
-    def cancel_menu_hold(self):
-        self.hold_timer.stop()
-        self.toggle.setText("")
-        self.toggle.setIcon(menu_icon("open" if self.actions[0].isHidden() else "close"))
+        def band(name):
+            widget = QWidget()
+            widget.setObjectName(name)
+            widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+            row = QHBoxLayout(widget)
+            row.setContentsMargins(13, 7, 10, 7)
+            column.addWidget(widget)
+            return row
 
-    def update_menu_hold(self):
-        if not self.toggle.isDown():
-            self.cancel_menu_hold()
+        header = band("railHeader")
+        brand = QLabel("1999   /   DESK")
+        brand.setObjectName("railBrand")
+        header.addWidget(brand, 1)
+        close = QPushButton("×")
+        close.setAccessibleName("收起控制条")
+        close.setObjectName("railTinyBtn")
+        close.setFixedSize(24, 22)
+        close.clicked.connect(self.dismiss_menu)
+        header.addWidget(close)
+
+        identity = band("railIdentity")
+        self.avatar = QLabel()
+        self.avatar.setObjectName("railAvatar")
+        self.avatar.setFixedSize(42, 42)
+        identity.addWidget(self.avatar)
+        labels = QVBoxLayout()
+        labels.setSpacing(3)
+        self.char_label = QLabel()
+        self.garment_label = QLabel()
+        for widget, name in ((self.char_label, "railCharName"), (self.garment_label, "railGarmentName")):
+            widget.setObjectName(name)
+            widget.setTextFormat(Qt.TextFormat.PlainText)
+            labels.addWidget(widget)
+        identity.addLayout(labels, 1)
+
+        self.navigation = {}
+        for icon, label, callback in (
+            ("wallpaper", "背景剪贴簿", self.choose_wallpaper),
+            ("people", "人物档案", self.choose_character),
+            ("l2d", "切换衣着", self.toggle_drawer),
+            ("interact", "动作与台词", self.show_interactions),
+            ("settings", "设置", self.open_audio_settings),
+        ):
+            button = QPushButton(menu_icon(icon), "   " + label)
+            button.setObjectName("railNavBtn")
+            button.setIconSize(QSize(18, 18))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(callback)
+            column.addWidget(button)
+            self.navigation[icon] = button
+        self.navigation["l2d"].setCheckable(True)
+        quick = band("railQuickBar")
+        for label, key, callback in (
+                ("构图", "frame", self.adjust_framing),
+                ("静音", "mute", lambda on: self.set_motion("voice_muted", on)),
+                ("锁定热区", "lock", lambda on: self.set_motion("edge_hover_enabled", not on))):
+            button = QPushButton(label)
+            button.setObjectName("railChip")
+            button.setCheckable(key != "frame")
+            button.clicked.connect(callback)
+            quick.addWidget(button, 1)
+            self.navigation[key] = button
+        self.refresh_rail()
+
+    def identity(self):
+        slug = self.state.get("character", "marsha")
+        record = self.state.get("characters", {}).get(slug, {})
+        title = record.get("title") or {"marsha": "玛尔莎", "sentinel": "玛丽安娜"}.get(slug, slug)
+        stem = self.current_stem()
+        garment = next((uttu.variant_title(name, ident) for name, ident in record.get("variants", ())
+                        if ident == stem), self.state.get("model") or "")
+        return title or "", garment
+
+    def refresh_rail(self):
+        stem = self.current_stem()
+        title, garment = self.identity()
+        for label, text in ((self.char_label, title or "选择人物"), (self.garment_label, garment)):
+            label.setText(label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, 158))
+            label.setToolTip(text)
+        path = CHARACTERS / "l2d" / "l2d-thumbs" / f"{stem}.webp"
+        if path.is_file():
+            pixmap = variant_pixmap(path, 84, ring=True)
+            pixmap.setDevicePixelRatio(2)
+            self.avatar.setPixmap(pixmap)
+        else:
+            self.avatar.setPixmap(menu_icon("people").pixmap(30, 30))
+        self.navigation["mute"].setChecked(self.motion["voice_muted"])
+        self.navigation["lock"].setChecked(not self.motion["edge_hover_enabled"])
+        self.navigation["l2d"].setEnabled(bool(stem))
+        for key in ("frame", "interact"):
+            self.navigation[key].setEnabled(bool(stem and not self.state.get("character_hidden")))
+
+    def tray_activated(self, reason):
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.show_menu()
+
+    def fade_menu(self, value):
+        self.fade.stop()
+        self.fade.setStartValue(self.menu.windowOpacity())
+        self.fade.setEndValue(value)
+        self.fade.start()
+
+    def finish_fade(self):
+        if self.fade.endValue() == 0.0:
+            self.menu.hide()
+            self.drawer.hide()
+            self.navigation["l2d"].setChecked(False)
+            self.manual_menu = False
+
+    def hide_menu(self):
+        if self.menu.isVisible() and self.fade.endValue() != 0.0:
+            self.fade_menu(0.0)
+
+    def dismiss_menu(self):
+        self.dismissed = True
+        self.hide_menu()
+
+    def show_menu(self, *, manual=True):
+        if QApplication.activeModalWidget() or self.input.locked:
             return
-        elapsed = self.hold_elapsed.elapsed()
-        if elapsed < 3000:
-            self.toggle.setIcon(QIcon())
-            self.toggle.setText(str(3 - elapsed // 1000))
-            self.hold_timer.start(1000 - elapsed % 1000)
-            return
-        self.toggle.setDown(False)
-        self.cancel_menu_hold()
-        diagnostics.event("菜单长按隐藏")
-        self.menu_hidden_by_hold = True
-        # Ignore the release of this hold on both desktop click monitors.
-        for window in (self, self.second):
-            if window and hasattr(window, "click_input"):
-                window.click_input.press = None
-                window.click_input.was_down = True
-        self.menu.hide()
-
-    def show_menu(self):
-        self.menu_hidden_by_hold = False
-        self.menu.show()
+        self.manual_menu = manual
+        self.dismissed = False
+        self.hide_at = monotonic() + (4 if manual else 1.4)
+        self.refresh_rail()
+        if not self.menu.isVisible():
+            self.menu.setWindowOpacity(0)
         self.position_menu()
+        self.menu.show()
+        if manual or not self.attached:
+            self.menu.raise_()
+        self.sync_menu_layer()
+        self.fade_menu(1.0)
 
     def sync_menu_layer(self, *_):
-        if self.attached and self.menu.isVisible():
+        if self.attached and self.menu.isVisible() and not self.manual_menu:
             pin_above_desktop(self.menu)
 
     def position_menu(self):
         self.menu.layout().activate()
         self.menu.adjustSize()
         area = QApplication.primaryScreen().availableGeometry()
-        self.menu.move(area.right() - self.menu.width() - 18, area.top() + 18)
+        self.menu.move(area.right() - self.menu.width() - 14, area.top() + 14)
         self.sync_menu_layer()
 
     def toggle_menu(self):
-        expanding = self.actions[0].isHidden()
-        for button in self.actions:
-            button.setVisible(expanding)
-        if not expanding:
-            self.drawer.hide()
-        self.toggle.setIcon(menu_icon("close" if expanding else "open"))
-        self.toggle.setAccessibleName("收起设置" if expanding else "展开设置")
-        self.position_menu()
+        if self.menu.isVisible():
+            self.dismiss_menu()
+        else:
+            self.show_menu()
+
+    def set_motion(self, key, value):
+        self.motion[key] = value
+        self.hover_action.setChecked(self.motion["edge_hover_enabled"])
+        self.input.previous = None
+        self.input.last_input = monotonic()
+        self.save_scene()
+        self.input.check_power()
+
+    def motion_config(self):
+        config = {"voiceMuted": self.motion["voice_muted"]}
+        for name, js in (("parallax", "parallax"), ("breathe", "breathe"), ("look_at", "lookAt")):
+            config[js + "Enabled"] = self.motion[name + "_enabled"]
+            config[js + "Strength"] = self.motion[name + "_strength"] / 100
+        return config
+
+    def ambient_motion(self):
+        stem = self.current_stem()
+        if not stem or self.state.get("character_hidden"):
+            return
+        try:
+            action = uttu.interaction_motion(stem, CHARACTERS, CHARACTERS,
+                                             self.last_actions.get(stem), zone="idle")
+        except OSError:
+            return
+        url = QUrl.fromLocalFile(str(action)).toString() if action else None
+        for window in self.input.windows():
+            character_view(window).page().runJavaScript(
+                "window.playAmbientMotion?.(" + json.dumps(url) + ")")
+
+    def show_interactions(self):
+        dialog = PanelDialog(self, "动作与台词")
+        talk = QPushButton("下一句台词")
+        talk.setObjectName("talkNowBtn")
+        talk.clicked.connect(lambda: self.interact_at(None, None))
+        dialog.body.addWidget(talk)
+        grid = QGridLayout()
+        dialog.body.addLayout(grid)
+        motions = uttu.list_interaction_motions(self.current_stem(), CHARACTERS, CHARACTERS)
+        def preview(url):
+            self.input.last_input = monotonic()
+            self.character_stage.page().runJavaScript(
+                "window.triggerPreviewMotion?.(" + json.dumps(url) + ")")
+        for index, (label, name, path) in enumerate(motions or [("随机动作", "", None)]):
+            button = QPushButton(label)
+            button.setToolTip(name)
+            button.setObjectName("motionChip")
+            url = QUrl.fromLocalFile(str(path)).toString() if path else None
+            button.clicked.connect(lambda checked=False, value=url: preview(value))
+            grid.addWidget(button, index // 3, index % 3)
+        dialog.adjustSize()
+        area = self.desktop_screen.availableGeometry()
+        dialog.move(max(area.left(), self.menu.x() - dialog.width() - 8), self.menu.y())
+        dialog.exec()
+        dialog.deleteLater()
 
     def check_desktop_host(self):
         desktop_id = current_virtual_desktop()
@@ -1024,6 +1328,7 @@ class Desk(QWidget):
         self.update_stage()
 
     def present_scene(self, window, scene):
+        self.input.sync_clicks(window)
         window.last_scene = scene
         window.scene_revision = getattr(window, "scene_revision", 0) + 1
         revision = window.scene_revision
@@ -1123,7 +1428,13 @@ class Desk(QWidget):
             0, self.desktop_screen.geometry().bottom()
             - self.desktop_screen.availableGeometry().bottom()
         ) if self.attached else 0
+        if self.menu.isVisible():
+            self.refresh_rail()
+        title, _ = self.identity()
         scene = {
+            "motionConfig": self.motion_config(),
+            "motionPaused": self.input.paused,
+            "characterName": title,
             "wallpaper": QUrl.fromLocalFile(str(background)).toString() if background.is_file() else "",
             "fallbackWallpaper": QUrl.fromLocalFile(str(fallback_background)).toString()
             if fallback_background.is_file() else "",
@@ -1138,6 +1449,12 @@ class Desk(QWidget):
                 scene["framing"] = self.framing_preview[1]
             else:
                 scene["framing"] = self.state.get("framing", {}).get(stem, {})
+            if stem not in self.support_checked:
+                try:
+                    uttu.sync_optional_support_files(stem, CHARACTERS)
+                    self.support_checked.add(stem)
+                except OSError as error:
+                    diagnostics.failed("同步造型物理文件失败", error)
             for folder in (CHARACTERS / "l2d" / "cubism" / stem, CHARACTERS / "l2d" / "spine" / stem,
                            CHARACTERS / "l2d" / "models" / stem):
                 manifest = folder / f"{stem}.model3.json"
@@ -1203,6 +1520,7 @@ class Desk(QWidget):
 
     def interact_at(self, x, y, target=None):
         window = self.second if target is not None else self
+        self.input.last_input = monotonic()
         view = character_view(window)
         def clicked(raw):
             if not raw or (target is not None and (not self.second or self.second.stage is not target)):
@@ -1220,7 +1538,7 @@ class Desk(QWidget):
             if not request["spine"]:
                 try:
                     action = uttu.interaction_motion(
-                        stem, CHARACTERS, CHARACTERS, self.last_actions.get(stem)
+                        stem, CHARACTERS, CHARACTERS, self.last_actions.get(stem), zone=request.get("zone")
                     )
                 except OSError:
                     pass
@@ -1259,7 +1577,8 @@ class Desk(QWidget):
             payload = json.dumps([request["token"], motion_url, sound])
             view.page().runJavaScript(f"window.playCharacterAction?.(...{payload})")
 
-        script = f"JSON.stringify(window.clickCharacter?.({x}, {y}) ?? null)"
+        call = "beginManualInteraction?.()" if x is None else f"clickCharacter?.({x}, {y})"
+        script = f"JSON.stringify(window.{call} ?? null)"
         view.page().runJavaScript(script, clicked)
 
     def current_stem(self):
@@ -1334,8 +1653,8 @@ class Desk(QWidget):
         form.addRow(buttons)
         dialog.adjustSize()
         area = self.menu.screen().availableGeometry()
-        anchor = self.drawer.mapToGlobal(QPoint(self.drawer.width(), self.drawer.height()))
-        x = max(area.left(), min(anchor.x() - dialog.width(), area.right() + 1 - dialog.width()))
+        anchor = self.menu.mapToGlobal(QPoint(0, -12))
+        x = max(area.left(), min(anchor.x() - dialog.width() - 8, area.right() + 1 - dialog.width()))
         y = max(area.top(), min(anchor.y() + 12, area.bottom() + 1 - dialog.height()))
         dialog.move(x, y)
         result = dialog.exec()
@@ -1559,6 +1878,7 @@ class Desk(QWidget):
         opening = self.drawer.isHidden()
         if opening:
             self.populate_drawer()
+        self.navigation["l2d"].setChecked(opening)
         self.drawer.setVisible(opening)
         self.position_menu()
 
@@ -1583,17 +1903,17 @@ def ensure_runtime_ready(attempts=4):
     panel.setObjectName("runtimeCard")
     panel.setGeometry(0, 0, 380, 150)
     panel.setStyleSheet(
-        "#runtimeCard { background:#1d1d1c; border:1px solid #59483d; border-radius:4px; }"
+        "#runtimeCard { background:#201c19; border:1px solid #957354; border-radius:4px; }"
         "QLabel { color:#f4ead9; font-family:'Noto Serif SC'; font-size:13px;"
         "  background:transparent; }"
         "QLabel#rtTitle { color:#edc4a0; font-family:'Noto Serif SC'; font-size:15px;"
-        "  background:#242220; border-bottom:1px solid #b65c36; padding:0 12px; }"
+        "  background:#2b241f; border-bottom:1px solid #bd8654; padding:0 12px; }"
         "QLabel#rtHint { color:#b6a692; font-family:'Noto Serif SC'; font-size:11px; }"
         "QProgressBar {"
         "  border:1px solid #675143; border-radius:3px; background:#282522;"
         "  height:8px; text-align:center; color:transparent;"
         "}"
-        "QProgressBar::chunk { background:#b65c36; border-radius:2px; }"
+        "QProgressBar::chunk { background:#bd8654; border-radius:2px; }"
     )
     layout = QVBoxLayout(panel)
     layout.setContentsMargins(0, 0, 0, 0)

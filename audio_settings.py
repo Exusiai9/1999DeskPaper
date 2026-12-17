@@ -446,7 +446,7 @@ class SettingSwitch(QCheckBox):
     def __init__(self, screen_label, parent, text="显示壁纸"):
         super().__init__(text, parent)
         self.setAccessibleName(screen_label + text)
-        self.setStyleSheet('QCheckBox { font-family: "Noto Serif SC", SimSun; font-size:15px; font-weight:400; color:#9f9f9f; }')
+        self.setStyleSheet('QCheckBox { font-family: "Noto Serif SC", SimSun; font-size:15px; font-weight:400; color:#d9c7ad; }')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedSize(max(15 * len(text) + 1, self.fontMetrics().horizontalAdvance(self.text())) + 45, 28)
 
@@ -458,12 +458,12 @@ class SettingSwitch(QCheckBox):
         from PySide6.QtCore import QRectF
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QColor("#9f9f9f"))
+        painter.setPen(QColor("#d9c7ad"))
         painter.drawText(self.rect().adjusted(0, 0, -45, 0),
                          Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self.text())
         x = self.width() - 35
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#d15224" if self.isChecked() else "#525252"))
+        painter.setBrush(QColor("#bb7542" if self.isChecked() else "#554839"))
         painter.drawRoundedRect(QRectF(x, 5.25, 35, 17.5), 8.75, 8.75)
         painter.setBrush(QColor("#ffffff"))
         painter.drawEllipse(QRectF(x + (20 if self.isChecked() else 2.5), 7.75, 12.5, 12.5))
@@ -554,7 +554,7 @@ class WallpaperEditor:
             path = self.desk.default_wallpaper
         image = QPixmap(str(path))
         if image.isNull():
-            QMessageBox.warning(self, "调整布局", "无法读取壁纸，请重新选择图片。")
+            QMessageBox.warning(self.desk.menu, "调整布局", "无法读取壁纸，请重新选择图片。")
             return
         label = "副屏" if index else "主屏"
         dialog = PanelDialog(self.desk, label + "壁纸布局")
@@ -643,7 +643,7 @@ class AudioSettings(PanelDialog):
         top_row.setSpacing(0)
         self.tabs = QButtonGroup(self)
         self.tabs.setExclusive(True)
-        for index, title in enumerate(("显示与布局", "其他")):
+        for index, title in enumerate(("显示与布局", "有声书", "动态与互动")):
             tab = QPushButton(title)
             tab.setCheckable(True)
             tab.setAutoDefault(False)
@@ -651,9 +651,9 @@ class AudioSettings(PanelDialog):
             tab.setMinimumWidth(100)
             tab.setStyleSheet("""
                 QPushButton { font-size:15px; font-weight:500; color:#f4ead9;
-                    background:#1d1d1c; border:0; border-radius:0;
+                    background:#201c19; border:0; border-radius:0;
                     border-bottom:2px solid transparent; padding:7px 16px; }
-                QPushButton:checked { border-bottom:2px solid #df6931; }
+                QPushButton:checked { border-bottom:2px solid #dca261; }
                 QPushButton:hover { background:#302a24; }
             """)
             self.tabs.addButton(tab, index)
@@ -669,6 +669,9 @@ class AudioSettings(PanelDialog):
         self.screen_rows.setContentsMargins(0, 0, 0, 0)
         self.body.addWidget(self.display_page)
         self.desk = desk
+        self.motion_page = self.motion_controls()
+        self.body.addWidget(self.motion_page)
+        self.motion_page.hide()
         self.screen_signature = None
         self.fit_timer = QTimer(self)
         self.fit_timer.setSingleShot(True)
@@ -752,7 +755,72 @@ class AudioSettings(PanelDialog):
         self.refresh_screens()
         self.show_audio(self.enabled.isChecked())
 
+    def motion_controls(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 8, 4, 6)
+        layout.setSpacing(12)
+        desk = self.desk
+
+        def switch(key, label):
+            control = SettingSwitch("", page, label)
+            control.setChecked(desk.motion[key])
+            control.toggled.connect(lambda value: desk.set_motion(key, value))
+            return control
+
+        for key, label, maximum in (
+                ("parallax", "分层视差", 150),
+                ("breathe", "呼吸运镜", 150),
+                ("look_at", "视线跟随", 120)):
+            row = QHBoxLayout()
+            row.setSpacing(16)
+            enabled = switch(key + "_enabled", label)
+            row.addWidget(enabled)
+            setting = key + "_strength"
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setAccessibleName(label + "强度")
+            slider.setRange(0, maximum)
+            slider.setValue(desk.motion[setting])
+            slider.setTracking(False)
+            slider.setEnabled(enabled.isChecked())
+            enabled.toggled.connect(slider.setEnabled)
+            readout = QLabel(f"{slider.value()}%")
+            readout.setFixedWidth(52)
+            readout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            readout.setObjectName("motionValue")
+            def update(value, field=setting, output=readout):
+                output.setText(f"{value}%")
+                desk.set_motion(field, value)
+            slider.sliderMoved.connect(lambda value, output=readout: output.setText(f"{value}%"))
+            slider.valueChanged.connect(update)
+            row.addWidget(slider, 1)
+            row.addWidget(readout)
+            layout.addLayout(row)
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("静置后播放无声动作"))
+        interval = PanelCombo()
+        interval.setAccessibleName("待机动作间隔")
+        for seconds in (0, 30, 50, 90, 180, 300):
+            interval.addItem(f"{seconds} 秒" if seconds else "关闭", seconds)
+        interval.setCurrentIndex(interval.findData(desk.motion["idle_motion_interval"]))
+        interval.currentIndexChanged.connect(
+            lambda _: desk.set_motion("idle_motion_interval", interval.currentData()))
+        row.addStretch()
+        row.addWidget(interval)
+        layout.addLayout(row)
+        for key, label in (("voice_muted", "台词仅显示字幕"),
+                           ("fullscreen_pause", "全屏时暂停动态效果"),
+                           ("edge_hover_enabled", "右上角悬停唤出控制条")):
+            layout.addWidget(switch(key, label), 0, Qt.AlignmentFlag.AlignRight)
+        hint = QLabel(desk.input.hotkey + "    /    显示或收起控制条" if desk.input.hotkey
+                      else "快捷键不可用，可从系统托盘打开控制条")
+        hint.setObjectName("panelCount")
+        layout.addWidget(hint)
+        return page
+
     def select_tab(self, index):
+        self.motion_page.setVisible(index == 2)
         self.display_page.setVisible(index == 0)
         self.other_page.setVisible(index == 1)
         self.show_audio(self.enabled.isChecked())
@@ -803,7 +871,7 @@ class AudioSettings(PanelDialog):
         self.fit_timer.start(0)
 
     def apply_dialog_size(self):
-        for widget in (self.audio_box, self.other_page, self.display_page):
+        for widget in (self.audio_box, self.other_page, self.display_page, self.motion_page):
             widget.layout().invalidate()
             widget.layout().activate()
             widget.updateGeometry()

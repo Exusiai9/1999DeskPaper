@@ -16,16 +16,18 @@ import character_assets
 
 STYLE = """
 QDialog, QWidget {
-    background: #1d1d1c;
+    background: #201c19;
     color: #f4ead9;
-    font-family: "Noto Serif SC";
+    font-family: "Noto Serif SC", SimSun;
     font-size: 14px;
     font-weight: 500;
 }
-QDialog#firstRun { border: 1px solid #59483d; }
+QDialog#firstRun { border: 1px solid #957354; }
+QPushButton#primary:enabled { background: #69442c; border-color: #dda663; color: #fff1d8; }
+QPushButton#primary:hover { background: #815332; }
 QWidget#titleBar {
-    background: #242220;
-    border-bottom: 1px solid #b65c36;
+    background: #2b241f;
+    border-bottom: 1px solid #bd8654;
 }
 QLabel#panelTitle {
     background: transparent;
@@ -34,10 +36,10 @@ QLabel#panelTitle {
 }
 QLabel#panelStatus { color: #edc4a0; background: transparent; }
 QPushButton, QLineEdit {
-    background: #1d1d1c;
+    background: #201c19;
     color: #ede5d8;
-    border: 1px solid #814323;
-    border-radius: 6px;
+    border: 1px solid #70543e;
+    border-radius: 2px;
     padding: 7px 12px;
     min-height: 21px;
     font-size: 15px;
@@ -45,27 +47,27 @@ QPushButton, QLineEdit {
 }
 QComboBox::drop-down { border: 0; background: transparent; width: 18px; }
 QLineEdit { font-weight: 500; selection-background-color: #854323; }
-QPushButton:pressed { background: #412a1e; border-color: #df6931; }
+QPushButton:pressed { background: #412a1e; border-color: #dca261; }
 QPushButton:hover, QLineEdit:focus {
-    border-color: #df6931;
+    border-color: #dca261;
     background: #332721;
 }
-QPushButton:disabled { color: #ab9e90; border-color: #814323; background: #1d1d1c; }
+QPushButton:disabled { color: #ab9e90; border-color: #70543e; background: #201c19; }
 QScrollArea { border: 0; background: transparent; }
 QWidget#scrollBody { background: transparent; }
 QToolButton#characterCard {
-    background: #242220;
+    background: #2b241f;
     border: 1px solid #665345;
     border-radius: 3px;
     padding: 5px;
 }
-QToolButton#characterCard:hover { border-color: #df6931; background: #332721; }
+QToolButton#characterCard:hover { border-color: #dca261; background: #332721; }
 QToolButton#characterCard:checked {
-    border-color: #df6931;
-    background: #402a20;
+    border-color: #dca261;
+    background: #463324;
 }
 QToolButton#characterCard QLabel { background: transparent; }
-QScrollBar:vertical { background: #1d1d1c; width: 8px; margin: 0; }
+QScrollBar:vertical { background: #201c19; width: 8px; margin: 0; }
 QScrollBar::handle:vertical { background: #615349; min-height: 22px; border-radius: 3px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
@@ -77,7 +79,7 @@ QProgressBar {
     text-align: center;
     color: transparent;
 }
-QProgressBar::chunk { background: #b65c36; border-radius: 2px; }
+QProgressBar::chunk { background: #bd8654; border-radius: 2px; }
 """
 
 
@@ -229,6 +231,9 @@ class FirstCharacter(QDialog):
         bar.setFixedHeight(44)
         bar_layout = QHBoxLayout(bar)
         bar_layout.setContentsMargins(0, 0, 0, 0)
+        mark = QLabel("◆")
+        mark.setStyleSheet("background: transparent; color: #dca261; padding-left: 16px;")
+        bar_layout.addWidget(mark)
         heading = QLabel("选择你的第一个角色")
         heading.setObjectName("panelTitle")
         heading.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
