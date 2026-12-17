@@ -5,6 +5,7 @@ from hashlib import sha256
 from html import unescape
 from html.parser import HTMLParser
 import json
+from pathlib import Path
 import random
 import re
 from threading import Lock
@@ -158,7 +159,82 @@ def voice_pack(slug, cache, assets, *, language="en"):
         return [(folder / row["file"], row["text"], row["stem"]) for row in index]
 
 
-def choose_voice(slug, stem, cache, assets, previous=None, *, allow_download=True, language="en"):
+@lru_cache(maxsize=1)
+def cue_index():
+    # Derived from St-Pavlov-Foundation/re1999-data, data/json/character_voice.json
+    # 4ebd80c77aa9a039c66af13dfede16aba3404620. Old OGG indexes lack audio IDs.
+    try:
+        return json.loads(Path(__file__).with_name("voice_cues.json").read_text("utf8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def voice_cue(text, stem, language):
+    key = re.sub(r"[|\s]", "", text)
+    records = cue_index().get(sha256(key.encode()).hexdigest()[:24], [])
+    if not records:
+        return None
+    exact = [r for r in records if stem in r[1].split("#")]
+    shared = [r for r in records if not r[1]]
+    default = [r for r in records if str(r[0]) + "01" in r[1].split("#")]
+    # Story models can have a different ID. Only borrow unambiguous default cues.
+    choices = exact or shared or default
+    if not choices or len({r[0] for r in records}) > 1 and not exact:
+        return None
+    if len(choices) != 1:
+        return None
+    _, _, zone, tracks = choices[0]
+    body, face = tracks.get(language, ("", ""))
+    return zone, body, face
+
+
+def cue_events(track):
+    for item in track.split("|"):
+        parts = item.split("#")
+        if len(parts) < 2 or not re.fullmatch(r"[\w-]+", parts[0]):
+            continue
+        try:
+            start = float(parts[1])
+            end = float(parts[2]) if len(parts) > 2 else None
+        except ValueError:
+            continue
+        if 0 <= start < 600:
+            yield parts[0], start, end
+
+
+def performance(cue, stem, assets, spine, as_url):
+    _, body, face = cue
+    events = []
+    files = {} if spine else uttu.cached_interaction_motions(stem, assets, assets)
+    for name, start, mode in cue_events(body):
+        clip = "b_" + name
+        event = {"at": start, "body": clip, "loop": mode == -1}
+        if not spine:
+            path = files.get(clip + ".motion3.json")
+            if not path:
+                continue
+            event["url"] = as_url(path)
+        events.append(event)
+    for name, start, end in cue_events(face):
+        clip = "e_" + name
+        event = {"at": start, "face": clip, "end": end}
+        if not spine:
+            try:
+                event["parameters"] = facial_expression(
+                    stem, None, assets, assets, allow_download=False, exact=clip
+                )
+            except (OSError, ValueError, KeyError):
+                continue
+            if not event["parameters"]:
+                continue
+        events.append(event)
+    return sorted(events, key=lambda event: event["at"])
+
+
+
+
+
+def choose_voice(slug, stem, cache, assets, previous=None, *, allow_download=True, language="en", desktop=False, zone=None):
     if language not in VOICE_LANGUAGES:
         language = "en"
     existing = load_index(voice_folder(assets, slug, language))
@@ -170,7 +246,21 @@ def choose_voice(slug, stem, cache, assets, previous=None, *, allow_download=Tru
         if not existing and allow_download:
             existing = voice_pack(slug, cache, assets, language=language)
     if not existing and language != "en":
-        return choose_voice(slug, stem, cache, assets, previous, allow_download=False)
+        return choose_voice(slug, stem, cache, assets, previous, allow_download=False,
+                            desktop=desktop, zone=zone)
+    if desktop:
+        candidates = []
+        for row in existing:
+            if row[2] and row[2] != stem:
+                continue
+            cue = voice_cue(row[1], stem, language)
+            if cue and (not zone or not cue[0] or cue[0] == zone):
+                candidates.append((*row, cue))
+        pool = [item for item in candidates if item[0].name != previous] or candidates
+        touch = [item for item in pool if zone and item[3][0] == zone]
+        if touch and random.random() < 0.5:
+            pool = touch
+        return random.choice(pool) if pool else None
     matching = [row for row in existing if row[2] == stem]
     generic = [row for row in existing if not row[2]]
     candidates = matching or generic or existing
@@ -289,8 +379,8 @@ def read_face(file):
     return data.get("Parameters", [])
 
 
-def facial_expression(stem, mood, cache, assets, *, allow_download=True):
-    names = FACIAL_EXPRESSIONS.get(mood, ())
+def facial_expression(stem, mood, cache, assets, *, allow_download=True, exact=None):
+    names = (exact,) if exact else FACIAL_EXPRESSIONS.get(mood, ())
     if not names or not stem.isdigit():
         return []
     bundled = assets / "l2d" / "facial-expressions" / stem

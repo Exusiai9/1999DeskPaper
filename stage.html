@@ -1290,9 +1290,74 @@ function showCaption(line, text, crossfade = false) {
     }
 }
 
+async function prepareCues(request, cues) {
+    const events = [];
+    for (const cue of cues) {
+        if (pendingAction !== request) break;
+        if (request.spine) {
+            if (!request.spine.player.skeleton.data.findAnimation(cue.body || cue.face)) continue;
+        } else if (cue.body) {
+            try {
+                cue.group = await prepareCubismAction(request.model, cue.url);
+                if (!cue.group) continue;
+            } catch { continue; }
+        }
+        events.push(cue);
+    }
+    return events;
+}
+
+function tickCues(line, elapsed) {
+    if (!line.cues) return;
+    if (line.faceEnd != null && elapsed >= line.faceEnd) {
+        stopVoiceFace(line);
+        line.faceEnd = null;
+    }
+    while (line.cueIndex < line.cues.length && line.cues[line.cueIndex].at <= elapsed) {
+        const cue = line.cues[line.cueIndex++];
+        if (cue.face) {
+            if (cue.end != null && elapsed >= cue.end) continue;
+            line.faceEnd = cue.end;
+            if (line.spine) {
+                line.faceTrack = line.spine.player.animationState.setAnimation(1, cue.face, true);
+                line.faceTrack.mixDuration = 0.2;
+            } else {
+                startVoiceFace(line, { mood: 'scripted', face: cue.parameters });
+            }
+        } else if (line.spine) {
+            const state = line.spine.player.animationState;
+            const queued = cue.loop && line.lastBodyAt === cue.at;
+            const track = queued ? state.addAnimation(0, cue.body, true, 0)
+                                 : state.setAnimation(0, cue.body, cue.loop);
+            track.mixDuration = 0.2;
+            line.lastBodyAt = cue.at;
+            if (!cue.loop) state.addAnimation(0, line.spine.idle.name, true, 0).mixDuration = 0.35;
+        } else {
+            line.model.motion(cue.group, 0, PIXI.live2d.MotionPriority.FORCE)
+                .catch(error => console.warn('Voice motion', error));
+        }
+    }
+}
+
+function resetVoiceBody(line) {
+    if (!line.cues) return;
+    if (line.spine?.idle) {
+        const state = line.spine.player.animationState;
+        if (state.getCurrent(0)?.animation !== line.spine.idle) {
+            state.setAnimation(0, line.spine.idle.name, true).mixDuration = 0.3;
+        }
+    } else {
+        line.model?.internalModel?.motionManager?.stopAllMotions?.();
+    }
+}
+
+
+
 function tickCaption(line) {
     if (speech !== line) return;
-    const elapsed = Math.max(0, (performance.now() - line.startedPerf) / 1000);
+    const elapsed = line.source ? Math.max(0, audioContext.currentTime - line.startedAt)
+                                : Math.max(0, (performance.now() - line.startedPerf) / 1000);
+    tickCues(line, elapsed);
     while (line.page + 1 < line.pages.length && elapsed >= line.pages[line.page + 1].start) {
         line.page++;
         showCaption(line, line.pages[line.page].text, true);
@@ -1418,6 +1483,7 @@ function finishSpeechGracefully(line) {
         }
     }
     stopVoiceFace(line);
+    resetVoiceBody(line);
     cancelAnimationFrame(line.captionFrame);
     clearTimeout(line.silentTimer);
     if (line.source) {
@@ -1461,6 +1527,7 @@ function beginSpeech(prepared, model, spineModel) {
     const line = {
         source, analyser, gain, model, spine: spineModel,
         samples, level: 0,
+        cues: prepared.cues, cueIndex: 0,
         startedPerf: performance.now(),
         pages: captionSchedule(prepared.text, prepared.duration),
         page: 0,
@@ -1485,7 +1552,10 @@ function beginSpeech(prepared, model, spineModel) {
         }, Math.round(prepared.duration * 1000));
     }
 
-    startVoiceFace(line, prepared);
+    if (line.cues) {
+        resetVoiceBody(line);
+        tickCues(line, 0);
+    } else startVoiceFace(line, prepared);
     if (line.pages.length) {
         updateSubtitleSpeaker(prepared.speaker, prepared.sub);
         subtitleBox.hidden = false;
@@ -1504,6 +1574,7 @@ function endSpeech(immediate = false) {
     clearTimeout(subtitleDwellTimer);
     if (line) {
         stopVoiceFace(line);
+        resetVoiceBody(line);
         cancelAnimationFrame(line.captionFrame);
         clearTimeout(line.silentTimer);
         clearTimeout(line.pageTimer);
@@ -1616,9 +1687,13 @@ window.playCharacterAction = async function (token, url, line) {
             console.warn('L2D interaction', error);
             return null;
         });
-        const [prepared, group] = await Promise.all([prepareSpeech(line), motion]);
+        const [prepared, group, cues] = await Promise.all([
+            prepareSpeech(line), motion, line?.cues ? prepareCues(request, line.cues) : null
+        ]);
         if (pendingAction !== request) return;
-        if (request.spine) {
+        if (prepared && cues) {
+            prepared.cues = cues;
+        } else if (request.spine) {
             spineAction(request.spine, { zone: request.zone, silent: Boolean(prepared), allowInterrupt: true });
         } else {
             try {

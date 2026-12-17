@@ -1548,44 +1548,35 @@ class Desk(QWidget):
 
             action = None
             line = None
-            if not request["spine"]:
+            try:
+                line = voice.choose_voice(
+                    slug, stem, CHARACTERS, CHARACTERS, self.last_voices.get(stem), allow_download=False,
+                    desktop=True, zone=request.get("zone"),
+                    language=self.state.get("characters", {}).get(slug, {}).get("voice_language", "en"),
+                )
+            except (OSError, ValueError):
+                pass
+            if not line and not request["spine"]:
                 try:
                     action = uttu.interaction_motion(
                         stem, CHARACTERS, CHARACTERS, self.last_actions.get(stem), zone=request.get("zone")
                     )
                 except OSError:
                     pass
-            try:
-                line = voice.choose_voice(
-                    slug, stem, CHARACTERS, CHARACTERS, self.last_voices.get(stem), allow_download=False,
-                    language=self.state.get("characters", {}).get(slug, {}).get("voice_language", "en"),
-                )
-            except (OSError, ValueError):
-                pass
             if action:
                 self.last_actions[stem] = action.name
             sound = None
             if line:
-                path, transcript, _ = line
+                path, transcript, _, cue = line
                 self.last_voices[stem] = path.name
-                sound = {
-                    "url": QUrl.fromLocalFile(str(path)).toString(),
-                    "text": transcript,
-                    "mood": voice.voice_mood(slug, transcript, CHARACTERS),
-                }
-                if sound["mood"] and not request["spine"]:
-                    try:
-                        sound["pose"] = voice.voice_expression(
-                            stem, sound["mood"], CHARACTERS, CHARACTERS, allow_download=False
-                        )
-                    except (OSError, ValueError):
-                        pass
-                    try:
-                        sound["face"] = voice.facial_expression(
-                            stem, sound["mood"], CHARACTERS, CHARACTERS, allow_download=False
-                        )
-                    except (OSError, ValueError):
-                        pass
+                sound = {"url": QUrl.fromLocalFile(str(path)).toString(), "text": transcript}
+                try:
+                    sound["cues"] = voice.performance(
+                        cue, stem, CHARACTERS, request["spine"],
+                        lambda file: QUrl.fromLocalFile(str(file)).toString(),
+                    )
+                except (OSError, ValueError, KeyError):
+                    sound["cues"] = []
             motion_url = QUrl.fromLocalFile(str(action)).toString() if action else None
             payload = json.dumps([request["token"], motion_url, sound])
             view.page().runJavaScript(f"window.playCharacterAction?.(...{payload})")
