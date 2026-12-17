@@ -1,5 +1,7 @@
 """Windows input and power events shared by all wallpaper views."""
 import ctypes as C
+import sys
+import visibility
 from ctypes import wintypes as W
 from time import monotonic
 
@@ -21,8 +23,13 @@ class DesktopMotion(QAbstractNativeEventFilter):
         self.desk = desk
         self.last_input = monotonic()
         self.locked = self.paused = False
+        self.fps = 30
+        self.saving = False
+        self.retry_pending = False
         self.hot_since = None
         self.previous = None
+        self.next_pointer_check = 0
+        self.pointer_on_desktop = False
         self.user = user = C.WinDLL("user32")
         user.GetForegroundWindow.restype = W.HWND
         user.GetClassNameW.argtypes = (W.HWND, W.LPWSTR, C.c_int)
@@ -106,18 +113,54 @@ class DesktopMotion(QAbstractNativeEventFilter):
         if overlay and overlay.ready:
             overlay.view.page().runJavaScript(script)
 
+    def set_fps(self, fps):
+        if self.fps == fps:
+            return
+        self.fps = fps
+        for window in self.windows():
+            self.broadcast(window, f"window.setDeskFPS?.({fps})")
+
+    def interaction(self):
+        self.last_input = monotonic()
+        self.set_fps(30 if self.saving else 60)
+
+    def retry_gpu(self, failed):
+        if failed and not self.retry_pending:
+            self.retry_pending = True
+            QApplication.exit(77)
+
     def check_power(self):
         desk = self.desk
-        paused = self.locked or (desk.motion["fullscreen_pause"] and self.fullscreen())
+        full = not self.locked and self.fullscreen()
+        desk.atmosphere.power = self.locked or (full and desk.atmosphere.cfg["pause_full"])
+        self.saving = desk.motion["battery_saver"] and visibility.battery()
+        paused = self.locked or (desk.motion["fullscreen_pause"] and full)
+        if (not paused and not full and desk.attached and desk.motion["coverage_pause"]
+                and not desk.state.get("character_topmost") and not QApplication.activeModalWidget()):
+            paused = visibility.covered(self.windows())
+        idle = monotonic() - self.last_input
+        self.set_fps((30 if self.saving else 60) if idle < 1.6 else
+                     15 if self.saving or idle >= 15 else 30)
+        if "--software-gpu" not in sys.argv and not self.retry_pending and not paused:
+            for window in self.windows():
+                views = [window.stage]
+                overlay = getattr(window, "character_overlay", None)
+                if overlay and overlay.ready:
+                    views.append(overlay.view)
+                for view in views:
+                    view.page().runJavaScript("!!window.gpuFailed", self.retry_gpu)
         if paused != self.paused:
             self.paused = paused
             self.previous = self.hot_since = None
             self.last_input = monotonic()
             if paused:
                 self.cursor_timer.stop()
+                desk.audio_follow.timer.stop()
                 desk.hide_menu()
             else:
                 self.cursor_timer.start()
+                if desk.audio_follow.config["enabled"]:
+                    desk.audio_follow.start()
             for window in self.windows():
                 self.broadcast(window, "window.setMotionPaused?.(%d)" % paused)
                 self.sync_clicks(window)
@@ -142,9 +185,13 @@ class DesktopMotion(QAbstractNativeEventFilter):
         desk = self.desk
         pos = QCursor.pos()
         now = monotonic()
-        if pos != self.previous:
+        if pos != self.previous and now >= self.next_pointer_check:
+            self.next_pointer_check = now + 0.18
+            self.pointer_on_desktop = (not desk.attached or desk.state.get("character_topmost")
+                                       or desk.click_input.over_desktop())
+        if pos != self.previous and self.pointer_on_desktop:
             self.previous = pos
-            self.last_input = now
+            self.interaction()
             if desk.motion["parallax_enabled"] or desk.motion["look_at_enabled"]:
                 for window in self.windows():
                     stage = window.stage
@@ -156,6 +203,7 @@ class DesktopMotion(QAbstractNativeEventFilter):
                     x = 2 * local.x() / max(1, stage.width()) - 1
                     y = 2 * local.y() / max(1, stage.height()) - 1
                     self.broadcast(window, f"window.setPointer?.({x:.5f},{y:.5f},{int(active)})")
+        self.previous = pos
         self.poll_menu(pos, now)
 
     def poll_menu(self, pos, now):

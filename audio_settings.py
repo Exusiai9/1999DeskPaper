@@ -911,6 +911,8 @@ class AudioSettings(PanelDialog):
         layout.addLayout(row)
         for key, label in (("voice_muted", "台词仅显示字幕"),
                            ("fullscreen_pause", "全屏时暂停动态效果"),
+                           ("coverage_pause", "桌面完全遮挡时暂停渲染"),
+                           ("battery_saver", "电池供电时降低帧率"),
                            ("edge_hover_enabled", "右上角悬停唤出控制条")):
             layout.addWidget(switch(key, label), 0, Qt.AlignmentFlag.AlignRight)
         hint = QLabel(desk.input.hotkey + "    /    显示或收起控制条" if desk.input.hotkey

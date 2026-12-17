@@ -28,7 +28,6 @@ call :install_dependencies
 if errorlevel 1 goto failed
 
 :launch
-set "QTWEBENGINE_CHROMIUM_FLAGS=--enable-unsafe-swiftshader --ignore-gpu-blocklist --use-angle=swiftshader --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
 start "" /b "%~dp0.venv\Scripts\pythonw.exe" "%~dp0desk.py" %*
 exit /b 0
 

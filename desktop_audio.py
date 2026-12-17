@@ -226,7 +226,7 @@ class CoreAudio:
     def peak(self, program):
         levels = []
         for key, meter in self.meters:
-            if key == program:
+            if program is None or key == program:
                 try:
                     levels.append(meter.scalar(3, C.c_float))
                 except OSError:

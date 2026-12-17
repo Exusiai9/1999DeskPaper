@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from time import monotonic
 from desktop_motion import DesktopMotion
+from atmosphere import Atmosphere
 import desk_diagnostics as diagnostics
 import sys
 import winreg
@@ -86,6 +87,8 @@ DEFAULT_MOTION_SETTINGS = {
     "voice_muted": False,
     "edge_hover_enabled": True,
     "fullscreen_pause": True,
+    "coverage_pause": True,
+    "battery_saver": True,
 }
 
 RAIL_WIDTH = 246
@@ -379,6 +382,7 @@ ICON_PATHS = {
     "people": '<circle cx="12" cy="8" r="3"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6Z"/>',
     "l2d": '<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/>'
            '<circle cx="12" cy="12" r="2.4"/>',
+    "record": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.6"/><path d="M6 12a6 6 0 0 1 6-6"/>',
     "interact": '<path d="M12 3l1.8 4.8L19 9.5l-5.2 1.7L12 16l-1.8-4.8L5 9.5l5.2-1.7Z"/>'
                 '<path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8Z"/>',
     "settings": '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
@@ -654,7 +658,12 @@ class DesktopClicks:
         return names <= self.DESKTOP_CLASSES
 
     def poll(self):
-        down = bool(self.user.GetAsyncKeyState(1) & 0x8000)
+        try:
+            down = bool(self.user.GetAsyncKeyState(1) & 0x8000)
+        except C.ArgumentError as exc:
+            self.press = None
+            diagnostics.failed("读取鼠标状态失败", exc)
+            return
         if down == self.was_down:
             return
         self.was_down = down
@@ -942,6 +951,7 @@ class Desk(QWidget):
 
         layout.addWidget(self.drawer, 0, Qt.AlignmentFlag.AlignTop)
         self.drawer.hide()
+        self.atmosphere = Atmosphere(self)
         self.build_rail(layout)
         self.fade = QPropertyAnimation(self.menu, b"windowOpacity", self)
         self.fade.setDuration(210)
@@ -1087,6 +1097,7 @@ class Desk(QWidget):
             ("people", "人物档案", self.choose_character),
             ("l2d", "切换衣着", self.toggle_drawer),
             ("interact", "动作与台词", self.show_interactions),
+            ("record", "氛围制造机", self.atmosphere.dialog),
             ("settings", "设置", self.open_audio_settings),
         ):
             button = QPushButton(menu_icon(icon), "   " + label)
@@ -1434,6 +1445,8 @@ class Desk(QWidget):
         scene = {
             "motionConfig": self.motion_config(),
             "motionPaused": self.input.paused,
+            "fps": self.input.fps,
+            "atmosphere": self.atmosphere.visual(),
             "characterName": title,
             "wallpaper": QUrl.fromLocalFile(str(background)).toString() if background.is_file() else "",
             "fallbackWallpaper": QUrl.fromLocalFile(str(fallback_background)).toString()
@@ -1520,7 +1533,7 @@ class Desk(QWidget):
 
     def interact_at(self, x, y, target=None):
         window = self.second if target is not None else self
-        self.input.last_input = monotonic()
+        self.input.interaction()
         view = character_view(window)
         def clicked(raw):
             if not raw or (target is not None and (not self.second or self.second.stage is not target)):
@@ -1752,6 +1765,8 @@ class Desk(QWidget):
         self.stage_problem = "" if ready else "桌面渲染页面加载失败"
 
     def record_stage_exit(self, status, code):
+        if "--software-gpu" not in sys.argv and status.name in ("CrashedTerminationStatus", "AbnormalTerminationStatus"):
+            QApplication.exit(77)
         self.stage_problem = f"渲染进程已终止（{status.name}，退出码 {code}）"
 
     def open_audio_settings(self):
@@ -1987,7 +2002,9 @@ def ensure_runtime_ready(attempts=4):
 
 if __name__ == "__main__":
     set_app_user_model_id()
-    if "--native-gpu" in sys.argv:
+    if "--software-gpu" in sys.argv:
+        os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = "--enable-unsafe-swiftshader --ignore-gpu-blocklist --use-angle=swiftshader"
+    elif "--native-gpu" in sys.argv:
         flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split()
         software_flags = {"--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--use-angle=swiftshader"}
         os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flag for flag in flags if flag not in software_flags)
@@ -2041,6 +2058,13 @@ if __name__ == "__main__":
         desk.show_menu()
 
     server.newConnection.connect(activated)
-    sys.exit(app.exec())
+    result = app.exec()
+    if result == 77 and "--software-gpu" not in sys.argv:
+        import subprocess
+        server.close()
+        subprocess.Popen([sys.executable, str(ROOT / "desk.py"), *sys.argv[1:], "--software-gpu"],
+                         cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
+        result = 0
+    sys.exit(result)
 
 

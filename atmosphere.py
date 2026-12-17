@@ -1,0 +1,271 @@
+"""One audio mixer per desktop session. Keep music out of the WebEngine overlays."""
+from pathlib import Path
+from time import monotonic
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFormLayout, QHBoxLayout,
+    QLabel, QPushButton, QSlider, QCheckBox)
+from library import PanelDialog, PanelCombo
+from desktop_audio import CoreAudio
+
+AUDIO = "音频 (*.ogg *.opus *.mp3 *.flac *.wav *.m4a)"
+DEFAULTS = dict(tracks=[], index=0, loop=False, autoplay=False, ambient="", video="",
+                music=35, environment=20, voice=100, duck=True, other=False,
+                weather="原景", lighting="原色", pause_full=True)
+
+
+class Atmosphere:
+    def __init__(self, desk):
+        self.desk = desk
+        self.cfg = desk.state["atmosphere"] = {**DEFAULTS, **desk.state.get("atmosphere", {})}
+        self.playing = self.cfg["autoplay"]
+        self.players = {}
+        self.sources = {}
+        self.core = None
+        self.next_refresh = self.busy_until = 0
+        self.speakers = set()
+        self.power = False
+        self.timer = QTimer(desk)
+        self.timer.timeout.connect(self.tick)
+        self.timer.setInterval(200)
+        if self.playing and (self.cfg["tracks"] or self.cfg["ambient"]):
+            self.timer.start()
+        QApplication.instance().aboutToQuit.connect(self.close)
+        self.status = None
+        self.message = ""
+
+    def close(self):
+        self.timer.stop()
+        if self.core:
+            self.core.close()
+            self.core = None
+        for player, _ in self.players.values():
+            player.stop()
+
+    def visual(self):
+        c = self.cfg
+        return dict(video=QUrl.fromLocalFile(c["video"]).toString() if c["video"] else "",
+                    weather=c["weather"], lighting=c["lighting"], voice=c["voice"]/100)
+
+    def set(self, key, value):
+        self.cfg[key] = value
+        self.desk.save_scene()
+        self.tick()
+
+    def skip(self, delta):
+        if self.cfg["tracks"]:
+            self.playing = True
+            self.set("index", (self.cfg["index"] + delta) % len(self.cfg["tracks"]))
+
+    def error(self, message):
+        self.message = message
+        self.desk.tray.showMessage("氛围制造机", message)
+
+    def channel(self, key, path, volume, play):
+        from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+        if key not in self.players:
+            if not path or not play:
+                return
+            player = QMediaPlayer(self.desk)
+            output = QAudioOutput(player)
+            output.setVolume(0)
+            player.setAudioOutput(output)
+            player.errorOccurred.connect(lambda *_: self.error(player.errorString()))
+            self.players[key] = player, output
+        player, output = self.players[key]
+        changed = self.sources.get(key) != path
+        target = volume if play and not changed else 0
+        level = output.volume()
+        level += max(-0.12, min(0.12, target - level))
+        output.setVolume(max(0, level))
+        if changed and level < 0.001:
+            self.sources[key] = path
+            player.setSource(QUrl.fromLocalFile(path) if path else QUrl())
+        if not path or not play:
+            if level < 0.001 or self.power:
+                player.pause()
+            return
+        if changed and level >= 0.001:
+            return
+        if player.mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia:
+            if key == "music" and not self.cfg["loop"] and len(self.cfg["tracks"]) > 1:
+                self.skip(1)
+                return
+            player.setPosition(0)
+        if (player.mediaStatus() != QMediaPlayer.MediaStatus.InvalidMedia
+                and player.playbackState() != QMediaPlayer.PlaybackState.PlayingState):
+            player.play()
+
+    def tick(self):
+        c = self.cfg
+        tracks = c["tracks"]
+        track = tracks[c["index"] % len(tracks)] if tracks else ""
+        now = monotonic()
+        watch = self.playing and (track or c["ambient"]) and c["other"] and not self.power
+        if watch:
+            try:
+                if not self.core:
+                    self.core = CoreAudio()
+                if now >= self.next_refresh:
+                    self.core.programs("")
+                    self.next_refresh = now + 3
+                if self.core.peak(None) > 0.005:
+                    self.busy_until = now + 2
+            except OSError:
+                self.next_refresh = 0
+        elif self.core:
+            self.core.close()
+            self.core = None
+            self.next_refresh = 0
+        blocked = self.power or (watch and now < self.busy_until)
+        play = self.playing and not blocked
+        if self.playing and (track or c["ambient"]) and not self.timer.isActive():
+            self.timer.start()
+        if play and track and c["duck"]:
+            views = [self.desk.character_stage]
+            if self.desk.second and self.desk.second.ready:
+                second = self.desk.second
+                overlay = getattr(second, "character_overlay", None)
+                views.append(overlay.view if overlay and overlay.active else second.stage)
+            self.speakers.intersection_update(map(id, views))
+            for view in views:
+                view.page().runJavaScript("Boolean(window.deskSpeaking)",
+                    lambda active, k=id(view): (self.speakers.add if active else self.speakers.discard)(k))
+        else:
+            self.speakers.clear()
+        if self.players or (play and (track or c["ambient"])):
+            self.channel("music", track, c["music"] / 100 * (0.25 if self.speakers else 1), play)
+            self.channel("ambient", c["ambient"], c["environment"] / 100, play)
+        if (not self.playing or not (track or c["ambient"])) and all(
+                output.volume() < 0.001 for _, output in self.players.values()):
+            self.timer.stop()
+        if self.status:
+            self.status.setText(self.message or ("自动暂停" if blocked else
+                "播放中" if play and (track or c["ambient"]) else "已暂停"))
+            self.toggle.setText("暂停" if self.playing else "播放")
+            if tracks:
+                self.list.blockSignals(True)
+                self.list.setCurrentIndex(c["index"] % len(tracks))
+                self.list.blockSignals(False)
+
+    def dialog(self):
+        d = PanelDialog(self.desk, "氛围制造机")
+        c = self.cfg
+        form = QFormLayout()
+        form.setVerticalSpacing(10)
+        d.body.addLayout(form)
+
+        def button(row, title, action):
+            b = QPushButton(title)
+            b.clicked.connect(lambda: action())
+            row.addWidget(b)
+            return b
+
+        def combo(key, items):
+            widget = PanelCombo()
+            widget.addItems(items)
+            widget.setCurrentText(c[key])
+            widget.currentTextChanged.connect(lambda v: self.set(key, v))
+            return widget
+
+        def file_row(key, title, formats):
+            row = QHBoxLayout()
+            label = QLabel()
+            label.setFixedWidth(225)
+            def show():
+                label.setText(label.fontMetrics().elidedText(Path(c[key]).name or "未选择",
+                              Qt.TextElideMode.ElideMiddle, 220))
+                label.setToolTip(c[key])
+            def choose():
+                path = QFileDialog.getOpenFileName(d, title, "", formats)[0]
+                if path:
+                    self.message = ""
+                    self.set(key, path)
+                    show()
+            def clear():
+                self.set(key, "")
+                show()
+            show()
+            row.addWidget(label)
+            button(row, "选择", choose)
+            button(row, "清除", clear)
+            form.addRow(title, row)
+
+        file_row("video", "循环背景", "视频 (*.webm *.mp4)")
+        row = QHBoxLayout()
+        row.addWidget(combo("weather", ["原景", "细雨", "飘雪", "浮尘"]))
+        row.addWidget(combo("lighting", ["原色", "跟随系统", "晨曦", "白昼", "黄昏", "夜晚"]))
+        form.addRow("天气与光线", row)
+        self.list = PanelCombo()
+        self.list.setFixedWidth(410)
+        form.addRow("唱片", self.list)
+        def refresh():
+            self.list.blockSignals(True)
+            self.list.clear()
+            for path in c["tracks"]:
+                self.list.addItem(Path(path).stem, path)
+            self.list.setCurrentIndex(c["index"] if c["tracks"] else -1)
+            self.list.blockSignals(False)
+        def add():
+            paths = QFileDialog.getOpenFileNames(d, "添加唱片", "", AUDIO)[0]
+            if paths:
+                self.message = ""
+                c["tracks"] = list(dict.fromkeys(c["tracks"] + paths))
+                c["index"] = c["tracks"].index(paths[0])
+                refresh()
+                self.playing = True
+                self.desk.save_scene()
+                self.tick()
+        def remove():
+            if c["tracks"]:
+                c["tracks"].pop(c["index"])
+                c["index"] %= max(1, len(c["tracks"]))
+                refresh()
+                self.desk.save_scene()
+                self.tick()
+        def toggle():
+            self.playing = not self.playing
+            self.tick()
+        refresh()
+        self.list.currentIndexChanged.connect(lambda i: self.set("index", i))
+        row = QHBoxLayout()
+        button(row, "添加", add)
+        button(row, "移除", remove)
+        button(row, "上一首", lambda: self.skip(-1))
+        self.toggle = button(row, "播放", toggle)
+        button(row, "下一首", lambda: self.skip(1))
+        form.addRow(row)
+        file_row("ambient", "环境音", AUDIO)
+        for key, name in (("music","音乐"), ("environment","环境"), ("voice","台词")):
+            row = QHBoxLayout()
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(0, 100)
+            slider.setValue(c[key])
+            slider.setTracking(False)
+            slider.setAccessibleName(name)
+            label = QLabel(f"{c[key]}%")
+            label.setFixedWidth(50)
+            slider.sliderMoved.connect(lambda v, l=label: l.setText(f"{v}%"))
+            slider.valueChanged.connect(lambda v, k=key, l=label: (l.setText(f"{v}%"), self.set(k,v)))
+            row.addWidget(slider)
+            row.addWidget(label)
+            form.addRow(name, row)
+        for pair in ((("duck","台词期间压低音乐"),("other","其他程序出声时暂停")),
+                     (("loop","单曲循环"),("autoplay","启动时播放"),("pause_full","全屏暂停声音"))):
+            row = QHBoxLayout()
+            for key, name in pair:
+                check = QCheckBox(name)
+                check.setChecked(c[key])
+                check.toggled.connect(lambda on, k=key: self.set(k,on))
+                row.addWidget(check)
+            form.addRow(row)
+        row = QHBoxLayout()
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        row.addWidget(self.status, 1)
+        button(row, "UTTU 曲库 ↗", lambda: QDesktopServices.openUrl(QUrl("https://uttu.merui.net/music/list/")))
+        form.addRow(row)
+        self.tick()
+        d.exec()
+        self.status = None
+        d.deleteLater()
