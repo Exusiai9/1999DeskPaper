@@ -12,7 +12,7 @@ from desktop_audio import CoreAudio
 AUDIO = "音频 (*.ogg *.opus *.mp3 *.flac *.wav *.m4a)"
 DEFAULTS = dict(tracks=[], index=0, loop=False, autoplay=False, ambient="", video="",
                 music=35, environment=20, voice=100, duck=True, other=False,
-                weather="原景", pause_full=True)
+                weather="原景", pause_full=True, output_id="", output_name="")
 
 
 class Atmosphere:
@@ -26,6 +26,9 @@ class Atmosphere:
         self.playing = self.cfg["autoplay"]
         self.players = {}
         self.sources = {}
+        self.devices = None
+        self.output_box = None
+        self.output_device = None
         self.core = None
         self.next_refresh = self.busy_until = 0
         self.speakers = set()
@@ -66,13 +69,54 @@ class Atmosphere:
         self.message = message
         self.desk.tray.showMessage("氛围制造机", message)
 
+    def ensure_outputs(self):
+        if self.devices is None:
+            from PySide6.QtMultimedia import QMediaDevices
+            self.devices = QMediaDevices(self.desk)
+            self.devices.audioOutputsChanged.connect(self.refresh_outputs)
+            self.refresh_outputs()
+
+    def refresh_outputs(self):
+        default = self.devices.defaultAudioOutput()
+        devices = {bytes(d.id()).hex(): d for d in self.devices.audioOutputs()}
+        selected = self.cfg["output_id"]
+        device = devices.get(selected) if selected else default
+        self.output_device = None if device is None or device.isNull() else device
+        # A disconnected pinned device must not redirect private playback to speakers.
+        for player, output in self.players.values():
+            if self.output_device is None:
+                output.setMuted(True)
+                player.pause()
+            else:
+                output.setDevice(self.output_device)
+                output.setMuted(False)
+        box = self.output_box
+        if box is not None:
+            box.blockSignals(True)
+            box.clear()
+            box.addItem("跟随系统 · " + (default.description() or "无可用设备"), "")
+            for key, item in devices.items():
+                box.addItem(item.description(), key)
+            if selected and selected not in devices:
+                box.addItem(self.cfg["output_name"] + "（未连接）", selected)
+            box.setCurrentIndex(box.findData(selected) if selected else 0)
+            box.setToolTip(box.currentText())
+            box.blockSignals(False)
+
+    def select_output(self, index):
+        self.cfg["output_id"] = self.output_box.itemData(index) or ""
+        self.cfg["output_name"] = self.output_box.itemText(index) if self.cfg["output_id"] else ""
+        self.refresh_outputs()
+        self.desk.save_scene()
+        self.tick()
+
     def channel(self, key, path, volume, play):
         from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
         if key not in self.players:
             if not path or not play:
                 return
             player = QMediaPlayer(self.desk)
-            output = QAudioOutput(player)
+            output = QAudioOutput(self.output_device, player)
             output.setVolume(0)
             player.setAudioOutput(output)
             player.errorOccurred.connect(lambda *_: self.error(player.errorString()))
@@ -122,7 +166,10 @@ class Atmosphere:
             self.core.close()
             self.core = None
             self.next_refresh = 0
-        blocked = self.power or (watch and now < self.busy_until)
+        if self.playing and (track or c["ambient"]):
+            self.ensure_outputs()
+        offline = self.devices is not None and self.output_device is None
+        blocked = self.power or offline or (watch and now < self.busy_until)
         play = self.playing and not blocked
         if self.playing and (track or c["ambient"]) and not self.timer.isActive():
             self.timer.start()
@@ -145,7 +192,8 @@ class Atmosphere:
                 output.volume() < 0.001 for _, output in self.players.values()):
             self.timer.stop()
         if self.status:
-            self.status.setText(self.message or ("自动暂停" if blocked else
+            self.status.setText(self.message or ("等待音频设备" if offline and self.playing else
+                "自动暂停" if blocked else
                 "播放中" if play and (track or c["ambient"]) else "已暂停"))
             self.toggle.setText("暂停" if self.playing else "播放")
             if tracks:
@@ -270,6 +318,12 @@ class Atmosphere:
         button(row, "下一首", lambda: self.skip(1))
         form.addRow(row)
         file_row("ambient", "环境音", AUDIO)
+        self.ensure_outputs()
+        self.output_box = PanelCombo()
+        self.output_box.setFixedWidth(410)
+        self.refresh_outputs()
+        self.output_box.activated.connect(self.select_output)
+        form.addRow("音频输出", self.output_box)
         for key, name in (("music","音乐"), ("environment","环境"), ("voice","台词")):
             row = QHBoxLayout()
             slider = QSlider(Qt.Orientation.Horizontal)
@@ -308,6 +362,7 @@ class Atmosphere:
             self.download_music()
         self.tick()
         d.exec()
+        self.output_box = None
         self.refresh_tracks = None
         self.status = None
         d.deleteLater()

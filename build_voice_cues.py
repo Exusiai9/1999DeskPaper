@@ -4,7 +4,8 @@ import hashlib, json, re
 
 index = {}
 for row in json.loads(Path("character_voice.json").read_text("utf8")):
-    if not 9 <= row["type"] <= 17:
+    # Profile lines (9–17), team and combat lines (1–7, 18, 27).
+    if row["type"] not in {1, 2, 3, 4, 5, 6, 7, 18, 27} and not 9 <= row["type"] <= 17:
         continue
     key = re.sub(r"#[-.0-9]+|[|\s]", "", row["content"])
     if not key:

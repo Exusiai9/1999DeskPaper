@@ -21,7 +21,7 @@ class DesktopMotion(QAbstractNativeEventFilter):
     def __init__(self, desk):
         super().__init__()
         self.desk = desk
-        self.last_input = monotonic()
+        self.last_voice = self.last_input = monotonic()
         self.locked = self.paused = False
         self.fps = 30
         self.saving = False
@@ -166,6 +166,15 @@ class DesktopMotion(QAbstractNativeEventFilter):
                 self.sync_clicks(window)
         if paused and desk.menu.isVisible() and not self.locked:
             self.poll_menu(QCursor.pos(), monotonic())
+        now = monotonic()
+        voice_interval = desk.motion["random_voice_interval"]
+        if paused or desk.atmosphere.power or desk.state.get("character_hidden"):
+            self.last_voice = now
+        elif voice_interval > 0 and now - self.last_voice >= voice_interval:
+            self.last_voice = now
+            if not desk.menu.isVisible() and not QApplication.activeModalWidget() and desk.current_stem():
+                desk.random_voice()
+                return
         interval = desk.motion["idle_motion_interval"]
         if (interval and not paused and monotonic() - self.last_input >= interval
                 and not desk.menu.isVisible() and not QApplication.activeModalWidget()):

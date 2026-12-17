@@ -1649,13 +1649,15 @@ window.clickCharacter = function (x, y) {
     return { token, spine: Boolean(spineScene), zone };
 };
 
-window.beginManualInteraction = function () {
-    const zone = "body";
+window.voiceBusy = () => Boolean(speech || pendingAction);
+window.beginManualInteraction = function (automatic = false) {
+    if (automatic && (powerPaused || document.hidden || window.voiceBusy())) return null;
+    const zone = automatic ? null : "body";
     if (!activeModelUrl || activeModelUrl !== desired) return null;
     const token = ++actionToken;
     endSpeech(false);
-    pendingAction = { token, model: current, spine: spineScene, zone };
-    return { token, spine: Boolean(spineScene), zone: 'body' };
+    pendingAction = { token, model: current, spine: spineScene, zone, automatic };
+    return { token, spine: Boolean(spineScene), zone };
 };
 
 async function prepareCubismAction(model, url, fadeIn = 0.45, fadeOut = 0.50) {
@@ -1681,6 +1683,10 @@ async function prepareCubismAction(model, url, fadeIn = 0.45, fadeOut = 0.50) {
 window.playCharacterAction = async function (token, url, line) {
     if (pendingAction?.token !== token) return;
     const request = pendingAction;
+    if (request.automatic && !line) {
+        pendingAction = undefined;
+        return;
+    }
     if (!line) logRuntimeEvent('本次互动没有可用本地语音');
     try {
         const motion = request.spine ? null : prepareCubismAction(request.model, url, 0.45, 0.50).catch(error => {
@@ -1691,6 +1697,7 @@ window.playCharacterAction = async function (token, url, line) {
             prepareSpeech(line), motion, line?.cues ? prepareCues(request, line.cues) : null
         ]);
         if (pendingAction !== request) return;
+        if (request.automatic && (powerPaused || document.hidden)) return;
         if (prepared && cues) {
             prepared.cues = cues;
         } else if (request.spine) {

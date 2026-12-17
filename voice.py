@@ -169,9 +169,26 @@ def cue_index():
         return {}
 
 
-def voice_cue(text, stem, language):
+def cue_records(text):
     key = re.sub(r"[|\s]", "", text)
-    records = cue_index().get(sha256(key.encode()).hexdigest()[:24], [])
+    return cue_index().get(sha256(key.encode()).hexdigest()[:24], [])
+
+
+def pack_hero(rows):
+    # Story outfits can use unrelated IDs. Resolve shared short lines like “咳。”
+    # from unambiguous transcripts in the same character's voice pack.
+    heroes = set()
+    for _, text, _ in rows:
+        ids = {r[0] for r in cue_records(text)}
+        if len(ids) == 1:
+            heroes.update(ids)
+    return next(iter(heroes)) if len(heroes) == 1 else None
+
+
+def voice_cue(text, stem, language, hero=None):
+    records = cue_records(text)
+    if hero is not None:
+        records = [r for r in records if r[0] == hero]
     if not records:
         return None
     exact = [r for r in records if stem in r[1].split("#")]
@@ -250,10 +267,11 @@ def choose_voice(slug, stem, cache, assets, previous=None, *, allow_download=Tru
                             desktop=desktop, zone=zone)
     if desktop:
         candidates = []
+        hero = pack_hero(existing)
         for row in existing:
             if row[2] and row[2] != stem:
                 continue
-            cue = voice_cue(row[1], stem, language)
+            cue = voice_cue(row[1], stem, language, hero)
             if cue and (not zone or not cue[0] or cue[0] == zone):
                 candidates.append((*row, cue))
         pool = [item for item in candidates if item[0].name != previous] or candidates

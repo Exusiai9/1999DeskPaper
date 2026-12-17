@@ -909,6 +909,19 @@ class AudioSettings(PanelDialog):
         row.addStretch()
         row.addWidget(interval)
         layout.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("定时随机语音"))
+        voice_interval = PanelCombo()
+        voice_interval.setAccessibleName("随机语音间隔")
+        for seconds in (0, 30, 60, 120, 180, 300, 600, 900, 1800, 3600):
+            label = "关闭" if not seconds else "30 秒" if seconds == 30 else f"{seconds // 60} 分钟"
+            voice_interval.addItem(label, seconds)
+        voice_interval.setCurrentIndex(voice_interval.findData(desk.motion["random_voice_interval"]))
+        voice_interval.currentIndexChanged.connect(
+            lambda _: desk.set_motion("random_voice_interval", voice_interval.currentData()))
+        row.addStretch()
+        row.addWidget(voice_interval)
+        layout.addLayout(row)
         for key, label in (("voice_muted", "台词仅显示字幕"),
                            ("fullscreen_pause", "全屏时暂停动态效果"),
                            ("coverage_pause", "桌面完全遮挡时暂停渲染"),

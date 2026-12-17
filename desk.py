@@ -84,6 +84,7 @@ DEFAULT_MOTION_SETTINGS = {
     "look_at_enabled": True,
     "look_at_strength": 70,
     "idle_motion_interval": 50,
+    "random_voice_interval": 0,
     "voice_muted": False,
     "edge_hover_enabled": True,
     "fullscreen_pause": True,
@@ -1209,6 +1210,8 @@ class Desk(QWidget):
 
     def set_motion(self, key, value):
         self.motion[key] = value
+        if key == "random_voice_interval":
+            self.input.last_voice = monotonic()
         self.hover_action.setChecked(self.motion["edge_hover_enabled"])
         self.input.previous = None
         self.input.last_input = monotonic()
@@ -1531,9 +1534,21 @@ class Desk(QWidget):
 
         submit(warm, warmed)
 
-    def interact_at(self, x, y, target=None):
+    def random_voice(self):
+        # Only one screen speaks, even when the wallpaper is mirrored.
+        def start(busy=False):
+            if (not busy and self.motion["random_voice_interval"] and not self.input.paused
+                    and not self.atmosphere.power and not self.state.get("character_hidden")):
+                self.interact_at(None, None, automatic=True)
+        if self.second and self.second.ready:
+            character_view(self.second).page().runJavaScript("window.voiceBusy?.() ?? false", start)
+        else:
+            start()
+
+    def interact_at(self, x, y, target=None, *, automatic=False):
         window = self.second if target is not None else self
-        self.input.interaction()
+        if not automatic:
+            self.input.interaction()
         view = character_view(window)
         def clicked(raw):
             if not raw or (target is not None and (not self.second or self.second.stage is not target)):
@@ -1556,7 +1571,7 @@ class Desk(QWidget):
                 )
             except (OSError, ValueError):
                 pass
-            if not line and not request["spine"]:
+            if not automatic and not line and not request["spine"]:
                 try:
                     action = uttu.interaction_motion(
                         stem, CHARACTERS, CHARACTERS, self.last_actions.get(stem), zone=request.get("zone")
@@ -1567,6 +1582,7 @@ class Desk(QWidget):
                 self.last_actions[stem] = action.name
             sound = None
             if line:
+                self.input.last_voice = monotonic()
                 path, transcript, _, cue = line
                 self.last_voices[stem] = path.name
                 sound = {"url": QUrl.fromLocalFile(str(path)).toString(), "text": transcript}
@@ -1582,6 +1598,8 @@ class Desk(QWidget):
             view.page().runJavaScript(f"window.playCharacterAction?.(...{payload})")
 
         call = "beginManualInteraction?.()" if x is None else f"clickCharacter?.({x}, {y})"
+        if automatic:
+            call = "beginManualInteraction?.(true)"
         script = f"JSON.stringify(window.{call} ?? null)"
         view.page().runJavaScript(script, clicked)
 
