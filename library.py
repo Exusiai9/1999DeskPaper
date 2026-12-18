@@ -478,14 +478,17 @@ class ResourceLibrary(PanelDialog):
 
     def load_catalog(self):
         def loaded(data):
-            self.catalog = data
+            self.catalog, cached = data
+            label = "UTTU 缓存" if cached else "UTTU 人物"
             if self.group.count() == 1:
-                self.group.addItem("UTTU 人物", "people")
+                self.group.addItem(label, "people")
+            else:
+                self.group.setItemText(1, label)
             if self.group.currentIndex() == 1:
                 self.render()
             else:
                 self.group.setCurrentIndex(1)
-        self.run_task(uttu.characters, loaded, "正在读取 UTTU 目录…")
+        self.run_task(uttu.character_catalog, loaded, "正在读取 UTTU 目录…")
 
     def toggle_wallpaper_source(self):
         if self.browsing:

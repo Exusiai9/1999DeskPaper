@@ -56,8 +56,15 @@ function syncMovie() {
     else if (!movie.error && movie.paused)
         movie.play().catch(e => { if (e.name !== 'AbortError') movieError(); });
 }
+window.setVoiceVolume = value => {
+    voiceVolume = value;
+    if (speech?.gain) {
+        speech.gain.gain.setTargetAtTime(motionConfig.voiceMuted ? 0 : value, audioContext.currentTime, 0.015);
+    }
+};
+
 function applyAtmosphere(cfg, hidden) {
-    voiceVolume = cfg.voice ?? 1;
+    window.setVoiceVolume(cfg.voice ?? 1);
     if (isOverlayPage) return;
     const next = hidden ? {} : cfg;
     const previous = ambience;

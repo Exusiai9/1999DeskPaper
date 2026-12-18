@@ -256,17 +256,36 @@ def wallpaper(entry, version, backgrounds):
         raise OSError("下载原图时连接中断，已自动重试。请稍后再点这张壁纸。") from error
 
 
+# Convert only the literal syntax emitted by UTTU. Never execute page scripts.
+_PROFILE_TOKEN = re.compile(
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
+    r'|`(?:\\.|[^`\\])*`|![01]\b|(?<=[{,])\s*[A-Za-z_$][\w$]*(?=\s*:)'
+)
+
+
+def _json_token(match):
+    token = match[0]
+    if token.startswith('"'):
+        return token
+    if token.startswith(("'", "`")):
+        # Preserve escaped backslashes and quoted titles inside single-quoted JS strings.
+        body = re.sub(r'\\.|"', lambda m: {"\\`": "`", "\\'": "'", '"': '\\"'}.get(m[0], m[0]), token[1:-1])
+        return '"' + body + '"'
+    if token.startswith("!"):
+        return "true" if token == "!0" else "false"
+    return json.dumps(token.strip())
+
+
 def characters(html=None):
     if html is None:
         html = read(SITE + "/profiles/")
-    # The public character page embeds the same records used by its search UI.
-    match = re.search(r"const\s+\w+=\[(?=\{ID:\d+,Name:)", html)
+    match = re.search(
+        r"""(?:const|let|var)\s+[\w$]+\s*=\s*\[(?=\s*\{\s*["']?ID["']?\s*:\s*\d+\s*,\s*["']?Name["']?\s*:)""",
+        html)
     if not match:
         raise ValueError("UTTU 未返回可用的人物目录")
-    value = html[match.end() - 1:]
-    value = re.sub(r'("(?:\\.|[^"\\])*")|([,{])([A-Za-z_]\w*):',
-                   lambda m: m[1] or f'{m[2]}"{m[3]}":', value)
-    records, _ = json.JSONDecoder().raw_decode(value)
+    source = html[match.end()-1:].partition("</script>")[0]
+    records, _ = json.JSONDecoder().raw_decode(_PROFILE_TOKEN.sub(_json_token, source))
     result = []
     for record in records:
         name = str(record.get("Name") or "")
@@ -278,7 +297,46 @@ def characters(html=None):
         ident = int(record["ID"]) * 100 + 1
         result.append((str(locale.get("zh") or name), slug,
                        f"{ART}/headicon_small/{ident}.webp"))
+    if not result:
+        raise ValueError("UTTU 人物目录为空")
     return sorted(result)
+
+
+def character_catalog(cache_dir=None):
+    """Return (profiles, using_cache). Keep the last successful directory on errors."""
+    if cache_dir is None:
+        from PySide6.QtCore import QStandardPaths
+        cache_dir = Path(QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.AppLocalDataLocation)) / "cache"
+    path = cache_dir / "uttu-profiles.json"
+    try:
+        rows = characters()
+    except (OSError, IncompleteRead, ValueError, KeyError, TypeError, AttributeError) as error:
+        try:
+            data = json.loads(path.read_text("utf8"))
+            if isinstance(data, list) and data and all(
+                isinstance(row, list) and len(row) == 3
+                and all(isinstance(field, str) and field for field in row)
+                and row[2].startswith(ART + "/headicon_small/") for row in data
+            ):
+                return [tuple(row) for row in data], True
+        except (OSError, ValueError):
+            pass
+        raise ValueError(f"UTTU 人物目录读取失败，暂无可用缓存。{error}") from error
+    temporary = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile("w", encoding="utf8", dir=path.parent, delete=False) as out:
+            temporary = Path(out.name)
+            json.dump(rows, out, ensure_ascii=False)
+        temporary.replace(path)
+    except OSError:
+        if temporary:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return rows, False
 
 
 # Cached character catalogs from earlier versions contain English labels.

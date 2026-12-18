@@ -134,7 +134,7 @@ class DesktopMotion(QAbstractNativeEventFilter):
         full = not self.locked and self.fullscreen()
         desk.atmosphere.power = self.locked or (full and desk.atmosphere.cfg["pause_full"])
         self.saving = desk.motion["battery_saver"] and visibility.battery()
-        paused = self.locked or (desk.motion["fullscreen_pause"] and full)
+        paused = self.locked or desk.motion["manual_pause"] or (desk.motion["fullscreen_pause"] and full)
         if (not paused and not full and desk.attached and desk.motion["coverage_pause"]
                 and not desk.state.get("character_topmost") and not QApplication.activeModalWidget()):
             paused = visibility.covered(self.windows())
@@ -183,7 +183,7 @@ class DesktopMotion(QAbstractNativeEventFilter):
 
     def sync_clicks(self, window):
         clicks = window.click_input
-        if self.paused:
+        if self.paused or self.desk.state.get("click_through"):
             clicks.timer.stop()
             clicks.press = None
         elif not clicks.timer.isActive():

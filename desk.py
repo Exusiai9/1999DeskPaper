@@ -83,6 +83,7 @@ DEFAULT_MOTION_SETTINGS = {
     "breathe_strength": 100,
     "look_at_enabled": True,
     "look_at_strength": 70,
+    "manual_pause": False,
     "idle_motion_interval": 50,
     "random_voice_interval": 0,
     "voice_muted": False,
@@ -963,6 +964,8 @@ class Desk(QWidget):
         self.hide_at = 0
         self.tray = QSystemTrayIcon(app_icon, self)
         tray_menu = QMenu()
+        import quick_controls
+        quick_controls.shortcuts(self, tray_menu)
         self.reveal_action = tray_menu.addAction("显示控制条")
         self.reveal_action.triggered.connect(lambda: self.show_menu())
         self.tray.activated.connect(self.tray_activated)
@@ -1347,7 +1350,8 @@ class Desk(QWidget):
         window.scene_revision = getattr(window, "scene_revision", 0) + 1
         revision = window.scene_revision
         overlay = getattr(window, "character_overlay", None)
-        pin = self.state.get("character_topmost") and scene.get("model")
+        preview = getattr(self, "pin_preview", None)
+        pin = (self.state.get("character_topmost") if preview is None else preview) and scene.get("model")
         if pin and not overlay:
             overlay = CharacterOverlay(window.desktop_screen, self)
             window.character_overlay = overlay
@@ -1418,7 +1422,7 @@ class Desk(QWidget):
         self.state[key] = value
         self.save_scene()
 
-    def save_scene(self):
+    def save_scene(self, *, update=True):
         temporary = self.state_file.with_suffix(".tmp")
         try:
             temporary.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
@@ -1426,7 +1430,8 @@ class Desk(QWidget):
         except OSError as error:
             diagnostics.failed("配置保存失败", error)
             raise
-        self.update_stage()
+        if update:
+            self.update_stage()
 
     @Slot()
     @Slot(bool)
@@ -1610,90 +1615,8 @@ class Desk(QWidget):
         return stem if character and isinstance(stem, str) and stem.isdigit() else None
 
     def adjust_framing(self):
-        stem = self.current_stem()
-        if not stem:
-            return
-        saved = self.state.get("framing", {}).get(stem, {})
-        dialog = PanelDialog(self, "调整这套造型的构图")
-        form = QFormLayout()
-        dialog.body.addLayout(form)
-        controls = {}
-        defaults = {"x": 0, "y": 0, "scale": 100}
-        for key, label, low, high in (
-            ("x", "左右（负值向左）", -45, 45),
-            ("y", "上下（负值向上）", -55, 55),
-            ("scale", "缩放", 50, 200),
-        ):
-            control = DragSpinBox()
-            control.setRange(low, high)
-            control.setSuffix("%")
-            control.setValue(saved.get(key, defaults[key]))
-            controls[key] = control
-            form.addRow(label, control)
-
-        def values():
-            return {key: control.value() for key, control in controls.items()}
-
-        drafts = [dict(saved), dict(self.state.get("second_framing", {}).get(stem, {}))]
-        self.edit_secondary = False
-        if len(QApplication.screens()) > 1:
-            picker = PanelCombo()
-            picker.addItems(["主屏", "副屏"])
-            form.insertRow(0, "调整屏幕", picker)
-            def switch(index):
-                drafts[int(self.edit_secondary)] = values()
-                self.edit_secondary = bool(index)
-                for key, spin in controls.items():
-                    spin.blockSignals(True)
-                    spin.setValue(drafts[index].get(key, defaults[key]))
-                    spin.blockSignals(False)
-                preview()
-            picker.currentIndexChanged.connect(switch)
-
-        def preview():
-            self.framing_preview = (stem, values())
-            self.update_stage()
-
-        for control in controls.values():
-            control.valueChanged.connect(preview)
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel |
-            QDialogButtonBox.StandardButton.RestoreDefaults
-        )
-        buttons.button(QDialogButtonBox.StandardButton.Save).setText("保存")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
-        reset = buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults)
-        reset.setText("恢复默认")
-
-        def restore():
-            for key, control in controls.items():
-                control.setValue(defaults[key])
-
-        reset.clicked.connect(restore)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        form.addRow(buttons)
-        dialog.adjustSize()
-        area = self.menu.screen().availableGeometry()
-        anchor = self.menu.mapToGlobal(QPoint(0, -12))
-        x = max(area.left(), min(anchor.x() - dialog.width() - 8, area.right() + 1 - dialog.width()))
-        y = max(area.top(), min(anchor.y() + 12, area.bottom() + 1 - dialog.height()))
-        dialog.move(x, y)
-        result = dialog.exec()
-        self.framing_preview = None
-        drafts[int(self.edit_secondary)] = values()
-        self.edit_secondary = False
-        if result == QDialog.DialogCode.Accepted:
-            for key, draft in zip(("framing", "second_framing"), drafts):
-                saved_framing = self.state.setdefault(key, {})
-                if not draft or draft == defaults:
-                    saved_framing.pop(stem, None)
-                else:
-                    saved_framing[stem] = draft
-            self.save_scene()
-        else:
-            self.update_stage()
-        dialog.deleteLater()
+        from quick_controls import adjust
+        adjust(self)
 
     def apply_wallpaper(self, path, secondary=False):
         prefix = "second_" if secondary else ""

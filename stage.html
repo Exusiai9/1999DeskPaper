@@ -1802,6 +1802,7 @@ window.setScene = async function (scene) {
         setWallpaper(scene.wallpaper, scene.fallbackWallpaper);
     }
     const nextInset = Math.max(0, scene.bottomInset || 0);
+    characterMotion.style.opacity = String((scene.framing?.opacity ?? 100) / 100);
     const nextFraming = {
         x: (scene.framing?.x || 0) / 100,
         y: (scene.framing?.y || 0) / 100,

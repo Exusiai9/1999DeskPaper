@@ -100,7 +100,8 @@ class CatalogThread(QThread):
 
     def run(self):
         try:
-            self.done.emit(uttu.characters(), "")
+            entries, cached = uttu.character_catalog()
+            self.done.emit(entries, "缓存" if cached else "")
         except Exception as error:  # noqa: BLE001
             self.done.emit([], str(error))
 
@@ -288,14 +289,14 @@ class FirstCharacter(QDialog):
         self.loader.start()
 
     def catalog_ready(self, entries, error):
-        if error or not entries:
+        if not entries:
             self.status.setText("读取角色列表失败，请检查网络后重试。")
             self.go.setText("重新加载")
             self.go.setEnabled(True)
             return
         self.entries = entries
         self.build_cards()
-        self.status.setText(f"共 {len(entries)} 个角色")
+        self.status.setText(f"共 {len(entries)} 个角色" + (" · 本地缓存" if error else ""))
         self.go.setText("下载并开始")
         self.go.setEnabled(bool(self.selected))
 

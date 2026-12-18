@@ -41,6 +41,10 @@ CLSID_ENUMERATOR = guid("bcde0395-e52f-467c-8e3d-c4579291692e")
 IID_ENUMERATOR = guid("a95664d2-9614-4f35-a746-de8db63617e6")
 IID_SESSION_MANAGER = guid("77aa99a0-1bd6-484f-8bc7-2c654c9a9b6f")
 IID_SESSION_CONTROL2 = guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d")
+# ISimpleAudioVolume after IUnknown: SetMasterVolume, GetMasterVolume, SetMute, GetMute.
+GET_MASTER_VOLUME = 4
+GET_MUTE = 6
+IID_SIMPLE_VOLUME = guid("87ce5498-68d6-44e5-9215-6da47ef883d8")
 IID_METER = guid("c02216f6-8c67-4b5b-9d00-d008e73e0064")
 FRIENDLY_NAME = PropertyKey(guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14)
 
@@ -150,6 +154,7 @@ class CoreAudio:
         self.initialized = mode >= 0
         self.enumerator = None
         self.meters = []
+        self.volumes = {}
         pointer = PTR()
         try:
             check(ole.CoCreateInstance(C.byref(CLSID_ENUMERATOR), None, 1,
@@ -192,8 +197,11 @@ class CoreAudio:
         for _, meter in self.meters:
             meter.close()
         self.meters.clear()
+        for volume in self.volumes.values():
+            volume.close()
+        self.volumes.clear()
 
-    def programs(self, device_id):
+    def programs(self, device_id, *, check_volume=False):
         self.clear()
         result = {}
         tree = process_tree()
@@ -217,11 +225,35 @@ class CoreAudio:
                         if "\\lafr\\" in key and name.casefold() == "electron":
                             name = "LAFR 有声书"
                         meter = session.query(IID_METER)
+                        if check_volume:
+                            try:
+                                self.volumes[meter] = session.query(IID_SIMPLE_VOLUME)
+                            except OSError:
+                                meter.close()
+                                continue
+                            if not path:
+                                key = name.casefold()
                         self.meters.append((key, meter))
                         result[key] = (name, path)
                 except OSError:
                     continue
         return result
+
+    def audible_peaks(self, excluded=()):
+        # Keep the existing raw meters for lip sync independent of pause detection.
+        levels = {}
+        for key, meter in self.meters:
+            volume = self.volumes.get(meter)
+            if not volume or key in excluded:
+                continue
+            try:
+                peak = meter.scalar(3, C.c_float)
+                if peak <= 0 or volume.scalar(GET_MUTE, W.BOOL) or volume.scalar(GET_MASTER_VOLUME, C.c_float) <= 0:
+                    continue
+                levels[key] = max(peak, levels.get(key, 0))
+            except OSError:
+                continue
+        return levels
 
     def peak(self, program):
         levels = []
